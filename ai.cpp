@@ -50,25 +50,128 @@ static Entity* aiIdlePeasant(int o) {
     return nullptr;
 }
 
+// Gather kinds the AI staffs by hand: 0 gold, 1 wood, 3 berries (the
+// gatherType codes orderGather stamps). Farms/fish are handled elsewhere.
+static int aiGatherKind(Terrain t) {
+    if (t == T_GOLD) return 0;
+    if (t==T_FOREST||t==T_PINE||t==T_PALM||t==T_DEAD_TREE) return 1;
+    if (t == T_BERRY) return 3;
+    return -1;
+}
+
+// Land regions: flood-fill of walkable ground that respects cliffs (a
+// plateau only joins the lowland through its ramps). Rebuilt at most once
+// per tick. A resource is only worth assigning if its tile or a neighbour
+// shares the peasant's region — otherwise the peasant walks to the cliff
+// foot, gives up, and the AI sends it straight back to the same seam.
+static int aiRegion[MAP_H][MAP_W];
+static void aiBuildRegions() {
+    static int builtTick = -1;
+    if (builtTick == g.tick) return;
+    builtTick = g.tick;
+    for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) aiRegion[y][x] = -1;
+    std::vector<std::pair<int,int>> stack;
+    int next = 0;
+    for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) {
+        if (aiRegion[y][x] >= 0 || !isPassable(x, y)) continue;
+        aiRegion[y][x] = next; stack.push_back({x, y});
+        while (!stack.empty()) {
+            auto [cx, cy] = stack.back(); stack.pop_back();
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                int nx = cx + dx, ny = cy + dy;
+                if (!inBounds(nx, ny) || aiRegion[ny][nx] >= 0 || !isPassable(nx, ny)) continue;
+                if (!canStep(cx, cy, nx, ny, false)) continue;
+                aiRegion[ny][nx] = next; stack.push_back({nx, ny});
+            }
+        }
+        next++;
+    }
+}
+static bool aiCanReach(const Entity& e, int tx, int ty) {
+    int r = aiRegion[e.y][e.x];
+    if (r < 0) return true;   // standing somewhere odd (ice melt, ford) — don't second-guess
+    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+        int nx = tx + dx, ny = ty + dy;
+        if (inBounds(nx, ny) && aiRegion[ny][nx] == r) return true;
+    }
+    return false;
+}
+
+// How badly the AI wants more hands on a resource, x100. Scarce stock pulls
+// hard, a hoard barely at all — so a town sitting on 9000 wood sends its
+// next idle peasant to the gold seam instead of the nearest tree. Divided
+// by the crew already on it (+1) so a batch of idlers spreads out.
+static int aiGatherWant(const Player& p, int kind, int crew, bool haveFarms) {
+    int stock = (kind == 0) ? p.gold : (kind == 1) ? p.wood : p.food;
+    int base  = (kind == 3) ? (haveFarms ? 20 : 60) : 100;   // berries top up, farms feed
+    int want  = base * 400 / (stock + 200);                   // 0 stock = 2x, 1000 = 1/3x
+    want = std::max(base / 4, std::min(base * 3, want));
+    return want * 100 / (crew + 1);
+}
+
 void aiGather(int o) {
     // Collect resource tiles once, then match peasants against the list —
     // avoids a full map scan per idle peasant.
-    std::vector<std::pair<int,int>> spots;
+    std::vector<std::pair<int,int>> spots[4];
+    bool anySpot = false;
     for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) {
-        Terrain t = g.map[y][x].terrain;
-        bool isR = (t==T_GOLD||t==T_FOREST||t==T_PINE||t==T_PALM||t==T_DEAD_TREE||t==T_BERRY);
-        if (isR && g.map[y][x].resources > 0) spots.push_back({x, y});
+        if (g.map[y][x].resources <= 0) continue;
+        int k = aiGatherKind(g.map[y][x].terrain);
+        if (k >= 0) { spots[k].push_back({x, y}); anySpot = true; }
     }
-    if (spots.empty()) return;
+    if (!anySpot) return;
+    aiBuildRegions();
+    const Player& p = g.players[o];
+    int crew[4] = {0, 0, 0, 0};
+    bool haveFarms = false;
+    for (auto& e : g.entities) {
+        if (!e.alive || e.owner != o) continue;
+        if (e.type == E_FARM) haveFarms = true;
+        if (e.type == E_PEASANT && (e.state == S_GATHERING || e.state == S_RETURNING)
+            && e.gatherType >= 0 && e.gatherType < 4 && e.gatherType != 2) crew[e.gatherType]++;
+    }
     for (auto& e : g.entities) {
         if (!e.alive || e.owner!=o || e.type!=E_PEASANT || e.state!=S_IDLE) continue;
-        int bestD = 9999, bx = -1, by = -1;
-        for (auto& [x, y] : spots) {
-            int d = mdist(e.x, e.y, x, y);
-            if (d < bestD) { bestD=d; bx=x; by=y; }
+        // Score each kind by want, discounted by the walk to its nearest tile
+        // (a seam 60 tiles off is worth less than a grove next door).
+        int bestScore = -1, bx = -1, by = -1, bk = -1;
+        for (int k : {0, 1, 3}) {
+            int nd = 9999, nx = -1, ny = -1;
+            for (auto& [x, y] : spots[k]) {
+                int d = mdist(e.x, e.y, x, y);
+                if (d < nd && aiCanReach(e, x, y)) { nd = d; nx = x; ny = y; }
+            }
+            if (nx < 0) continue;
+            int score = aiGatherWant(p, k, crew[k], haveFarms) * 20 / (20 + nd);
+            if (score > bestScore) { bestScore = score; bx = nx; by = ny; bk = k; }
         }
-        if (bx >= 0) aiGatherAt(o, e, bx, by);
+        if (bx >= 0) { aiGatherAt(o, e, bx, by); crew[bk]++; }
     }
+}
+
+// Rebalance the standing crews: every ~20 AI ticks, if one resource is
+// starved while another piles up, walk one empty-handed gatherer across.
+// Without this a town whose miners died keeps chopping forever.
+static void aiRebalanceGather(int o) {
+    if ((g.tick / 12) % 20 != o) return;
+    const Player& p = g.players[o];
+    int from = -1, to = -1;
+    if      (p.gold < 150 && p.wood > 500) { from = 1; to = 0; }
+    else if (p.wood < 100 && p.gold > 800) { from = 0; to = 1; }
+    if (from < 0) return;
+    Entity* mover = nullptr;
+    for (auto& e : g.entities)
+        if (e.alive && e.owner == o && e.type == E_PEASANT && e.state == S_GATHERING
+            && e.gatherType == from && e.carrying == 0) { mover = &e; break; }
+    if (!mover) return;
+    aiBuildRegions();
+    int bx = -1, by = -1, bd = 9999;
+    for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) {
+        if (g.map[y][x].resources <= 0 || aiGatherKind(g.map[y][x].terrain) != to) continue;
+        int d = mdist(mover->x, mover->y, x, y);
+        if (d < bd && aiCanReach(*mover, x, y)) { bd = d; bx = x; by = y; }
+    }
+    if (bx >= 0) aiGatherAt(o, *mover, bx, by);
 }
 
 // Build placement: try near a given centre. Prefer positions with some breathing
@@ -464,6 +567,23 @@ static void aiProduceAndTrain(const AICtx& cx) {
     if (aiCan(o,E_STOCKYARD) && aiCountAll(o,E_STOCKYARD) == 0 && peas >= 6 && p.wood >= 100) {
         Entity* b = aiWorker(o);
         if (b) { int bx=-1,by=-1; aiBuildSpot(o,E_STOCKYARD,bx,by); if(bx>=0) aiBuildAt(o,*b,E_STOCKYARD,bx,by); }
+    }
+
+    // === MARKET: the gold lifeline. Peasants and every soldier cost gold;
+    // once the seams near home run dry a town can sit on 10000 wood and
+    // never train another worker. Build a market when gold runs short
+    // beside a surplus, then sell the surplus (one lot per AI tick). ===
+    if (aiCan(o,E_MARKET) && aiCountAll(o,E_MARKET) == 0 && peas >= 4
+        && p.gold < 300 && (p.wood >= 350 || p.food >= 800)) {
+        Entity* b = aiWorker(o);
+        if (b) { int bx=-1,by=-1; aiBuildSpot(o,E_MARKET,bx,by); if(bx>=0) aiBuildAt(o,*b,E_MARKET,bx,by); }
+    }
+    if (Entity* mk = aiBldg(o, E_MARKET)) {
+        int arg = -1;
+        if      (p.gold < 250 && p.wood >= 300)                   arg = 1;  // wood -> gold
+        else if (p.gold < 250 && p.food >= 700)                   arg = 3;  // food -> gold
+        else if (p.wood < 60  && p.gold >= 900)                   arg = 0;  // gold -> wood
+        if (arg >= 0) { Command c; c.type = CMD_TRADE; c.target = mk->id; c.arg = arg; aiCmd(c, o); }
     }
 
     // === RESEARCH: shop the shared table at every research building ===
@@ -951,6 +1071,7 @@ static void tickAIForOwner(int o) {
     cx.hous = aiCountAll(o,E_HOUSE);    cx.bar  = aiCount(o,E_BARRACKS); cx.stb = aiCount(o,E_STABLE);
     cx.intel = aiScout(o);
     aiGather(o);
+    aiRebalanceGather(o);
 
     // Caps scale with what opponents have fielded — match and exceed.
     int peasCap = std::max(12, cx.intel.playerPeasants + 4);
