@@ -34,6 +34,8 @@ those two places.
 | `simStateHash` ignored terrain + weather | a terrain-only desync couldn't be detected | terrain digest + weather scalars hashed |
 | CI ran only determinism + raid; macOS/Windows red since SDL2 → sdl2-compat | regressions in sow/save invisible; no SDL builds | all pipelines on all OSes, cross-platform hash job, sdl2-config fallback, Windows on UCRT64 |
 | no save/load test | the static-counter bug went unnoticed | `--test-save` in `make check` + CI |
+| Windows `rename()` won't replace an existing file | **every save to a used slot failed on Windows** | `replaceFile()` swaps via a `.bak` |
+| macOS and Linux/Windows computed **different matches from the same seed** (found by the new cross-platform CI job) | Mac-vs-PC multiplayer would desync | three sim sorts made total orders (libc++ and libstdc++ order ties differently); mapgen rolls taken out of call arguments (clang evaluates args left-to-right, GCC right-to-left); libm `sinf`/`cosf` replaced by `detSin`/`detCos`; `-ffp-contract=off` |
 
 ### Next refactors, ranked by bugs prevented per hour
 
@@ -69,12 +71,12 @@ All have natural seams:
 
 Pure moves with no behaviour change, so `make check` verifies them.
 
-**S5. Get floats and libm out of the sim.** `isNight()`/`isDawn()` drive
-fog, concealment and AI timing through `sinf(g.dayPhase*π)`. Different
-libms (macOS, glibc, MinGW, emscripten/musl) don't guarantee identical
-`sinf` results. The new cross-platform CI job will show whether that bites
-in practice. The robust fix is integer tick-of-day thresholds; keep the
-float brightness for rendering only.
+**S5. Finish getting floats out of the sim.** The trig is now
+deterministic (`detSin`), but the day and season clocks still accumulate
+floats (`g.dayPhase += 1/1500`). Basic IEEE operations are reproducible
+with `-ffp-contract=off`, so this is safe today. An integer tick-of-day
+would remove the whole class, keeping float brightness for rendering
+only. The cross-platform CI job now guards against regressions.
 
 **S6. `realm.h` includes ncurses.** The sim can't compile without a curses
 backend, and every header edit rebuilds everything. Splitting a curses-free

@@ -166,9 +166,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: xhash-*
+          pattern: '*hash*-*'
           merge-multiple: true
       - name: compare
         run: |
           cat xhash-*.txt
-          [ "$(sort -u xhash-*.txt | wc -l)" = "1" ] || { echo "Platforms disagree: cross-platform multiplayer would desync"; exit 1; }
+          # Windows writes CRLF — strip it before comparing.
+          [ "$(cat xhash-*.txt | tr -d '\r' | sort -u | wc -l)" = "1" ] || { echo "Platforms disagree: cross-platform multiplayer would desync"; exit 1; }
+          # The per-10-tick logs (rng/terrain/entities/players digests) must match too;
+          # on a failure, diff them to find the first tick + subsystem that split.
+          for f in hashlog-*.txt; do tr -d '\r' < "$f" | md5sum; done | awk '{print $1}' | sort -u | wc -l | grep -qx 1 \
+            || { echo "Per-tick hash logs disagree — download the hashlog-* artifacts and diff them"; exit 1; }
