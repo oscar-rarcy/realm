@@ -7,7 +7,7 @@
 float getBrightness() {
     // Own constant: M_PI is a POSIX extension MinGW's <cmath> hides.
     constexpr float kPi = 3.14159265358979f;
-    float b = sinf(g.dayPhase * kPi);
+    float b = detSin(g.dayPhase * kPi);   // deterministic: isNight() drives the sim
     // Seasonal day length: midsummer nights are short, midwinter nights long.
     // Biasing brightness moves the isNight()/dusk thresholds, which stretches
     // or shrinks the dark window without touching the day-cycle clock.

@@ -12,6 +12,20 @@ int simRand() {
     return (int)((z ^ (z >> 31)) & 0x7FFFFFFF);
 }
 
+// Range-reduce to [-pi, pi], fold to [-pi/2, pi/2], then a degree-13 Taylor
+// polynomial in double (|error| < 1e-9 there — far below float precision).
+static double detSinD(double x) {
+    const double kPi = 3.14159265358979323846, kTwoPi = 2.0 * kPi, kHalfPi = 0.5 * kPi;
+    x -= kTwoPi * std::floor(x / kTwoPi + 0.5);
+    if (x > kHalfPi)       x = kPi - x;
+    else if (x < -kHalfPi) x = -kPi - x;
+    double x2 = x * x;
+    return x * (1.0 + x2 * (-1.0/6 + x2 * (1.0/120 + x2 * (-1.0/5040 + x2 * (1.0/362880
+             + x2 * (-1.0/39916800 + x2 * (1.0/6227020800.0)))))));
+}
+float detSin(float a) { return (float)detSinD((double)a); }
+float detCos(float a) { return (float)detSinD((double)a + 1.57079632679489661923); }
+
 const EntityStats STATS[] = {
     {"None",       ' ',   0, 0,0,0,0,  0,  0,  0, 1,1,  0,0, false},
     {"Peasant",    'p',  35, 3,1,3,8, 50,  0, 40, 1,1,  0,1, false},

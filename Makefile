@@ -1,5 +1,7 @@
 CXX ?= g++
-CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8
+# -ffp-contract=off: never fuse a*b+c into FMA (arm64 clang does by default),
+# so float sim math rounds identically on every platform (lockstep MP).
+CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8 -ffp-contract=off
 PKG_CONFIG ?= pkg-config
 
 TARGET := realm
@@ -85,7 +87,7 @@ WEB_SRCS := $(OBJ_NAMES:.o=.cpp) sdl_shim.cpp
 # the ws://localhost:7523 default from realm.h.
 WEB_RELAY_DEF := $(if $(RELAY_URL),-DREALM_RELAY_URL='"$(RELAY_URL)"')
 web: web/fonts/JetBrainsMono-Regular.ttf web/shell.html
-	$(EMXX) -std=c++17 -O2 -DUSE_SDL_SHIM $(WEB_RELAY_DEF) \
+	$(EMXX) -std=c++17 -O2 -ffp-contract=off -DUSE_SDL_SHIM $(WEB_RELAY_DEF) \
 	  -finput-charset=UTF-8 -fexec-charset=UTF-8 \
 	  -sUSE_SDL=2 -sUSE_SDL_TTF=2 \
 	  -sASYNCIFY -sALLOW_MEMORY_GROWTH=0 -sINITIAL_MEMORY=256MB \

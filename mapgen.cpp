@@ -315,7 +315,7 @@ static void applyDesertFeatures() {
         int len = 50 + simRand()%50;
         for (int i=0;i<len;i++) {
             ang += ((simRand()%100)-50)/180.0f;
-            x += (int)roundf(cosf(ang)); y += (int)roundf(sinf(ang));
+            x += (int)roundf(detCos(ang)); y += (int)roundf(detSin(ang));
             for (int w=-1;w<=1;w++) for (int u=-1;u<=1;u++) {
                 int nx=x+w, ny=y+u; if (!desertAt(nx,ny)) continue;
                 Terrain o = g.map[ny][nx].terrain;
@@ -399,7 +399,7 @@ static void applySteppeFeatures() {
         float ang = (simRand()%628)/100.0f;
         for (int i=0;i<40+simRand()%40;i++) {
             ang += ((simRand()%100)-50)/200.0f;
-            x += (int)roundf(cosf(ang)); y += (int)roundf(sinf(ang));
+            x += (int)roundf(detCos(ang)); y += (int)roundf(detSin(ang));
             if (!steppeAt(x,y)) continue;
             Terrain o = g.map[y][x].terrain;
             if (o==T_GOLD||o==T_WATER||o==T_MONOLITH) continue;
@@ -869,7 +869,7 @@ static void generateDeltaMap() {
         std::vector<std::pair<int,int>> path;
         while (x > 2 && x < MAP_W-2 && y < MAP_H-1) {
             ang += ((simRand()%100)-50)/wobble;
-            x += cosf(ang); y += sinf(ang);
+            x += detCos(ang); y += detSin(ang);
             int ix = (int)x, iy = (int)y;
             path.push_back({ix, iy});
             for (int w=-hw-1; w<=hw+1; w++) for (int u=-hw-1; u<=hw+1; u++) {
@@ -1205,7 +1205,7 @@ void generateMap() {
         // Track river path so we can guarantee at least one fordable crossing.
         std::vector<std::pair<int,int>> path;
         for (int i = 0; i < len; i++) {
-            int wx = rx + (int)(cos(angle)*i), wy = ry + (int)(sin(angle)*i);
+            int wx = rx + (int)(detCos(angle)*i), wy = ry + (int)(detSin(angle)*i);
             angle += ((simRand() % 100) - 50) / 200.0f;
             path.push_back({wx, wy});
             for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {

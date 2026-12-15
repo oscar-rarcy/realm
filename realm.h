@@ -483,6 +483,13 @@ extern Game g;
 // ============================================================
 void seedSimRng(unsigned long long seed);
 int  simRand();   // uniform 0..2^31-1, drop-in for rand()
+// Deterministic trig for the sim (mapgen, day/night). libm sinf/cosf are not
+// guaranteed bit-identical across macOS / glibc / MinGW / emscripten, and a
+// 1-ulp difference that crosses an integer boundary moves a river — the
+// whole match then desyncs. These use only + - * / and floor, which IEEE
+// rounds identically everywhere (with -ffp-contract=off, see Makefile).
+float detSin(float a);
+float detCos(float a);
 
 // ============================================================
 // FUNCTION PROTOTYPES
