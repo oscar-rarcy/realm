@@ -25,6 +25,27 @@ template<typename T> static bool rd(FILE* f, T& v)        { return fread(&v, siz
 static void wrBlock(FILE* f, const void* p, size_t n) { fwrite(p, 1, n, f); }
 static bool rdBlock(FILE* f, void* p, size_t n)        { return fread(p, 1, n, f) == n; }
 
+// Move src over dst. POSIX rename() replaces atomically; Windows rename()
+// refuses when dst exists — so every save to a used slot used to fail there.
+// On Windows: park the old save as .bak, move the new one in, then drop the
+// .bak (if the middle step fails, the old save is put back).
+static bool replaceFile(const char* src, const char* dst) {
+#ifdef _WIN32
+    char bak[512];
+    snprintf(bak, sizeof(bak), "%s.bak", dst);
+    remove(bak);
+    bool hadOld = (rename(dst, bak) == 0);
+    if (rename(src, dst) != 0) {
+        if (hadOld) rename(bak, dst);
+        return false;
+    }
+    if (hadOld) remove(bak);
+    return true;
+#else
+    return rename(src, dst) == 0;
+#endif
+}
+
 // Canonical slot file path (1-based). One source of truth for the F-keys,
 // the visual menu, and peekSave.
 void saveSlotPath(int slot, char* buf, int n) {
@@ -138,7 +159,7 @@ bool saveGame(const char* path) {
     if (fclose(f) != 0) { remove(tmpPath); return false; }
 
     // Atomic rename. On the failure path the user keeps their last good save.
-    if (rename(tmpPath, path) != 0) { remove(tmpPath); return false; }
+    if (!replaceFile(tmpPath, path)) { remove(tmpPath); return false; }
     platformPersistFiles();   // browser build: flush MEMFS down to IndexedDB
     return true;
 }

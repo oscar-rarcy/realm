@@ -104,3 +104,7 @@ bump `SAVE_VERSION` and `NET_PROTO_VERSION`.
 `multiplayer-roadmap.md` (lockstep design, all shipped), `ui-ux-audit.md`,
 `combat-feel-proposals.md`, and the proposal docs for units/structures/
 economy — deviations are recorded in each file's header.
+
+`review-2026-12-structure-and-dynamics.md` — structure audit (ranked
+refactors S1–S7) and a data-driven dynamics review (56 all-AI matches)
+with proposals P1–P6; `tools/` holds the sweep analyser and cost model.
