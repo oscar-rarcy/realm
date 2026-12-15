@@ -763,15 +763,33 @@ unsigned long long simStateHash() {
     return h;
 }
 
+// Desync bisection: REALM_HASH=1 logs every 100 ticks (REALM_HASH_EVERY=k
+// overrides the period). Besides the full hash each line carries part
+// digests — rng / terrain / entity positions+hp / players — so comparing
+// two machines' logs names the first tick AND the subsystem that split.
 void simHashTick() {
-    static int enabled = -1;
+    static int enabled = -1, every = 100;
     if (enabled < 0) {
         const char* env = getenv("REALM_HASH");
         enabled = (env && *env && *env != '0') ? 1 : 0;
+        const char* ev = getenv("REALM_HASH_EVERY");
+        if (ev && atoi(ev) > 0) every = atoi(ev);
     }
-    if (!enabled || g.tick % 100 != 0) return;
+    if (!enabled || g.tick % every != 0) return;
+    unsigned long long ht = 1469598103934665603ull, he = ht, hp = ht;
+    for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++)
+        fnv(ht, (int)g.map[y][x].terrain * 131 + g.map[y][x].resources);
+    int alive = 0;
+    for (const auto& e : g.entities) {
+        if (!e.alive) continue;
+        alive++; fnv(he, e.id); fnv(he, e.type); fnv(he, e.x); fnv(he, e.y); fnv(he, e.hp); fnv(he, e.state);
+    }
+    for (int p = 0; p <= MAX_PLAYERS; p++) {
+        fnv(hp, g.players[p].gold); fnv(hp, g.players[p].wood); fnv(hp, g.players[p].food);
+    }
     FILE* f = fopen("realm-hash.log", "a");
     if (!f) return;
-    fprintf(f, "%d %016llx\n", g.tick, simStateHash());
+    fprintf(f, "%d %016llx rng=%016llx ter=%016llx ent=%016llx(%d) pl=%016llx w=%d\n",
+            g.tick, simStateHash(), g.rngState, ht, he, alive, hp, g.weather);
     fclose(f);
 }

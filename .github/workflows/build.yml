@@ -35,11 +35,18 @@ jobs:
           ./realm --test-sow
           ./realm --test-save
       - name: cross-platform hash (a full year, every season and weather)
-        run: ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-linux.txt
+        run: |
+          ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-linux.txt
+          rm -f realm-hash.log; REALM_HASH=1 REALM_HASH_EVERY=10 ./realm --verify 4242 3000 3 -1 -1 > /dev/null
+          mv realm-hash.log hashlog-linux.txt
       - uses: actions/upload-artifact@v4
         with:
           name: xhash-linux
           path: xhash-linux.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hashlog-linux
+          path: hashlog-linux.txt
       - uses: actions/upload-artifact@v4
         with:
           name: realm-linux-x86_64
@@ -71,11 +78,18 @@ jobs:
           ./realm --test-sow
           ./realm --test-save
       - name: cross-platform hash (a full year, every season and weather)
-        run: ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-macos.txt
+        run: |
+          ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-macos.txt
+          rm -f realm-hash.log; REALM_HASH=1 REALM_HASH_EVERY=10 ./realm --verify 4242 3000 3 -1 -1 > /dev/null
+          mv realm-hash.log hashlog-macos.txt
       - uses: actions/upload-artifact@v4
         with:
           name: xhash-macos
           path: xhash-macos.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hashlog-macos
+          path: hashlog-macos.txt
       - uses: actions/upload-artifact@v4
         with:
           name: realm-macos-arm64
@@ -121,11 +135,18 @@ jobs:
           ./realm --test-sow
           ./realm --test-save
       - name: cross-platform hash (a full year, every season and weather)
-        run: ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-windows.txt
+        run: |
+          ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-windows.txt
+          rm -f realm-hash.log; REALM_HASH=1 REALM_HASH_EVERY=10 ./realm --verify 4242 3000 3 -1 -1 > /dev/null
+          mv realm-hash.log hashlog-windows.txt
       - uses: actions/upload-artifact@v4
         with:
           name: xhash-windows
           path: xhash-windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hashlog-windows
+          path: hashlog-windows.txt
       - uses: actions/upload-artifact@v4
         with:
           name: realm-windows-x86_64
