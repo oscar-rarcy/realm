@@ -53,7 +53,8 @@ void tickTowers() {
                 targets.push_back(&o);
             }
             std::sort(targets.begin(), targets.end(), [sx,sy](Entity* a, Entity* b){
-                return dist(sx,sy,a->x,a->y) < dist(sx,sy,b->x,b->y);
+                int da = dist(sx,sy,a->x,a->y), db = dist(sx,sy,b->x,b->y);
+                return da != db ? da < db : a->id < b->id;   // total order: cross-platform
             });
             for (Entity* en : targets) {
                 if (aShots >= volley) break;

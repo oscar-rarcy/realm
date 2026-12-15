@@ -47,6 +47,13 @@ REALM_NET_PAUSE_TEST=1 ./realm --net-host 3000 1  # 12s mid-match stall must sur
 
 ## Hard-won gotchas
 
+- **Every sort in sim code must be a total order** (tie-break on id or
+  y/x). `std::sort` leaves ties in implementation-defined order and macOS
+  libc++ disagrees with Linux/Windows libstdc++ — a tie-blind spawn sort
+  made Mac-vs-PC matches diverge from tick 0. CI's cross-platform job
+  compares hashes from all three OSes. Likewise no sim state in
+  function-local statics (broke save/load).
+
 - **Never edit by slicing between two text markers without asserting the
   slice's contents** — one such edit silently deleted the entity
   colour-selection block and shipped (units wore the terrain's colour).

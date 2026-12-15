@@ -182,8 +182,15 @@ static void placeStartingPositions(int numAIs, std::vector<Spawn>& spawns) {
         int s = scoreSpawn(cx, cy);
         if (s > 0) candidates.push_back({cx, cy, s});
     }
+    // Total order (score, then y, then x): std::sort leaves ties in an
+    // implementation-defined order, and libc++ (macOS) and libstdc++
+    // (Linux/Windows) disagree — equal-score sites would spawn players in
+    // different places and desync a Mac-vs-PC match from tick 0.
     std::sort(candidates.begin(), candidates.end(),
-              [](const Cand& a, const Cand& b){ return a.score > b.score; });
+              [](const Cand& a, const Cand& b){
+                  if (a.score != b.score) return a.score > b.score;
+                  return a.y != b.y ? a.y < b.y : a.x < b.x;
+              });
 
     // Greedily pick `needed` spawns, requiring each new pick to be at least
     // MIN_SPAWN_DIST away from already-picked spawns.

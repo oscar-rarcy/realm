@@ -483,8 +483,10 @@ static void groupMoveCore(const std::vector<int>& unitIds, int tx, int ty, bool 
             units.push_back(e);
     }
     if (units.empty()) return;
+    // Ties broken by id: sim sorts must be total orders (see main.cpp spawn sort).
     std::sort(units.begin(), units.end(), [](Entity* a, Entity* b) {
-        return rolePriority(a->type) < rolePriority(b->type);
+        int ra = rolePriority(a->type), rb = rolePriority(b->type);
+        return ra != rb ? ra < rb : a->id < b->id;
     });
     int N = (int)units.size();
     int cols = std::max(1, (int)ceil(sqrt((double)N)));
