@@ -132,6 +132,15 @@ void tickFarms() {
                     // that are actually producing — spent is spent.
                     if (g.players[p].research & R_HEAVY_PLOUGH) rate += 2;
                     if (g.players[p].civ == CIV_FENLANDERS)     rate += 2;
+                    // Drought parches the field — unless a well is close
+                    // enough to carry water to it (weather.cpp).
+                    if (g.drought) {
+                        bool watered = false;
+                        for (auto& w : g.entities)
+                            if (w.alive && w.owner == p && w.type == E_WELL && !w.underConstruction
+                                && dist(w.x, w.y, farm.x, farm.y) <= 6) { watered = true; break; }
+                        if (!watered) rate = std::max(1, rate / 2);
+                    }
                 }
                 farm.carrying = std::min(FARM_CAP, farm.carrying + rate);
             }
@@ -391,7 +400,7 @@ void tickChurches() {
                     updateSupply(ch.owner);
                     if (ch.owner == g.localPlayer)
                         setStatus(std::string(STATS[u.type].name) + " converted to your cause!");
-                    else if (oldOwner == 0)
+                    else if (oldOwner == g.localPlayer)
                         setStatus("A unit has been turned against you!");
                 }
             } else {
@@ -513,7 +522,10 @@ void tickThaw() {
 }
 
 void tickWinter() {
-    if (getSeason() != WINTER) return;
+    if (getSeason() != WINTER) {
+        for (int p = 0; p < MAX_PLAYERS; p++) g.players[p].hearthsCold = 0;
+        return;
+    }
     if (g.tick % 100 != 0) return;
     // Severity scales the hunger: mild winters drain every other cycle,
     // brutal ones drain double.
@@ -552,15 +564,38 @@ void tickWinter() {
                     if (e.hp <= 0) killEntity(e);
                     if (++hits >= starve) break;
                 }
-                if (p == 0) setStatus("Starvation! Units are losing health.");
+                if (p == g.localPlayer) setStatus("Starvation! Units are losing health.");
+            }
+        }
+        // Firewood: every hearth burns wood each cycle. Run dry and the
+        // houses go cold — they no longer shelter troops more than a few
+        // tiles out. (Mild winters skip alternate cycles, like hunger.)
+        int fire = mildSkip ? 0 : firewoodNeed(p);
+        if (fire > 0) {
+            int ax = 0, ay = 0;
+            for (auto& b : g.entities)
+                if (b.alive && b.owner == p && (b.type == E_TOWNHALL || b.type == E_CASTLE)) { ax = b.x; ay = b.y; break; }
+            if (pl.wood >= fire) {
+                drainStores(p, 0, fire, ax, ay);
+                if (pl.hearthsCold && p == g.localPlayer) setStatus("Wood on the fires again — the hearths are warm.");
+                pl.hearthsCold = 0;
+            } else {
+                drainStores(p, 0, pl.wood, ax, ay);
+                if (!pl.hearthsCold && p == g.localPlayer)
+                    setStatus("The woodpiles are empty — hearths go cold! Troops away from home will freeze.");
+                pl.hearthsCold = 1;
+                g.statWeather.coldCycles++;
             }
         }
         // Frostbite: units campaigning far from any friendly roof bleed hp
         // through the cold — winter offensives need nearby shelter. Mild
-        // winters spare them; brutal winters cut twice as deep. Garrisoned
-        // units are indoors by definition.
-        if (g.winterSeverity >= 1) {
-            int frost = g.winterSeverity;   // 1 or 2 hp per cycle
+        // winters spare them; brutal winters cut twice as deep; a blizzard
+        // bites harder still and shrinks how far a roof's warmth reaches.
+        // Cold hearths shrink it further. Garrisoned units are indoors.
+        bool blizzard = (g.weather == W_BLIZZARD);
+        int frost = g.winterSeverity + (blizzard ? 1 : 0);   // hp per cycle
+        if (frost >= 1) {
+            int shelterR = pl.hearthsCold ? 6 : blizzard ? 12 : 25;
             bool warned = false;
             for (auto& e : g.entities) {
                 if (!e.alive || e.owner != p || !isUnit(e.type)) continue;
@@ -569,12 +604,12 @@ void tickWinter() {
                 bool sheltered = false;
                 for (auto& b : g.entities) {
                     if (!b.alive || b.owner != p || !isBuilding(b.type) || b.underConstruction) continue;
-                    if (dist(e.x, e.y, b.x, b.y) <= 25) { sheltered = true; break; }
+                    if (dist(e.x, e.y, b.x, b.y) <= shelterR) { sheltered = true; break; }
                 }
                 if (sheltered) continue;
                 e.hp -= frost;
                 if (e.hp <= 0) killEntity(e);
-                else if (p == 0 && !warned) {
+                else if (p == g.localPlayer && !warned) {
                     setStatus("Frostbite! Troops far from shelter are freezing.");
                     warned = true;
                 }
@@ -634,111 +669,9 @@ void tickPaving() {
 }
 
 // ============================================================
-// WEATHER
-// ============================================================
-void tickWeather() {
-    Season s = getSeason();
-    float sp = getSeasonProgress();
-
-    // Snow doesn't create mud; rain/storm do.
-    if (g.tick % 50 == 0) {
-        if (g.weather == W_RAIN || g.weather == W_STORM) {
-            int hits = (g.weather == W_STORM) ? 60 : 30;
-            for (int i = 0; i < hits; i++) {
-                int x = simRand() % MAP_W, y = simRand() % MAP_H;
-                Tile& t = g.map[y][x];
-                if (t.terrain == T_GRASS || t.terrain == T_MEADOW
-                 || t.terrain == T_DIRT  || t.terrain == T_TALL_GRASS) {
-                    t.terrain = T_MUD;
-                }
-            }
-        } else {
-            // Drying — mud reverts to dirt once skies clear (or freeze over).
-            for (int i = 0; i < 40; i++) {
-                int x = simRand() % MAP_W, y = simRand() % MAP_H;
-                Tile& t = g.map[y][x];
-                if (t.terrain == T_MUD) t.terrain = T_DIRT;
-            }
-        }
-    }
-
-    // Season-appropriate weather: rain/storm can't persist into winter; snow can't persist into spring/summer.
-    if (s == WINTER && (g.weather == W_RAIN || g.weather == W_STORM)) {
-        g.weather = W_SNOW;
-        g.weatherTimer = 300;
-        if (g.players[g.localPlayer].alive) setStatus("The rain turns to snow.");
-        return;
-    }
-    bool lateAutumn = (s == AUTUMN && sp > 0.5f);
-    if (!lateAutumn && s != WINTER && g.weather == W_SNOW) {
-        g.weather = W_CLEAR;
-        g.weatherTimer = 100;
-        if (g.players[g.localPlayer].alive) setStatus("The skies clear.");
-        return;
-    }
-
-    if (g.weatherTimer > 0) { g.weatherTimer--; return; }
-
-    int roll = simRand() % 100;
-
-    if (s == WINTER) {
-        // Winter: only clear or snow.
-        if (g.weather == W_CLEAR) {
-            if (roll < 40) { g.weather = W_SNOW; g.weatherTimer = 500 + simRand() % 900; }
-            else             g.weatherTimer = 300 + simRand() % 500;
-        } else { // W_SNOW
-            if (roll < 50) g.weather = W_CLEAR;
-            g.weatherTimer = 300 + simRand() % 600;
-        }
-    } else if (lateAutumn) {
-        // Late autumn: rain fades, first snows begin. Progress 0.5→1 maps to 0→1 of this range.
-        float late = (sp - 0.5f) * 2.0f;
-        int snowBias  = (int)(late * 30);           // up to 30% snow chance by end of autumn
-        int rainBias  = (int)(50 * (1.0f - late * 0.6f)); // rain fades 50→20
-        int stormBias = (int)(15 * (1.0f - late));  // storms fade out entirely
-        if (g.weather == W_CLEAR) {
-            if      (roll < stormBias)              g.weather = W_STORM;
-            else if (roll < rainBias)               g.weather = W_RAIN;
-            else if (roll < rainBias + snowBias)    g.weather = W_SNOW;
-            g.weatherTimer = 400 + simRand() % 800;
-        } else {
-            if (roll < 60) g.weather = W_CLEAR;
-            else if (g.weather == W_RAIN  && roll < 75) g.weather = W_STORM;
-            else if (g.weather == W_STORM && roll < 80) g.weather = W_RAIN;
-            // snow just clears, doesn't escalate
-            g.weatherTimer = 300 + simRand() % 600;
-        }
-    } else {
-        // Spring / summer / early autumn: rain and storms only.
-        // Spring is the wet season (mud — siege engines crawl, see
-        // moveAlongPath); summer is dry campaign weather.
-        int rainBias  = (s == AUTUMN) ? 50 : (s == SPRING) ? 55 : 15;
-        int stormBias = (s == AUTUMN) ? 15 : (s == SPRING) ? 12 : 5;
-        if (g.weather == W_CLEAR) {
-            if (roll < stormBias)     g.weather = W_STORM;
-            else if (roll < rainBias) g.weather = W_RAIN;
-            g.weatherTimer = 400 + simRand() % 800;
-        } else {
-            if (roll < 60) g.weather = W_CLEAR;
-            else if (g.weather == W_RAIN  && roll < 75) g.weather = W_STORM;
-            else if (g.weather == W_STORM && roll < 80) g.weather = W_RAIN;
-            g.weatherTimer = 300 + simRand() % 600;
-        }
-    }
-
-    if (g.players[g.localPlayer].alive) {
-        if      (g.weather == W_RAIN)  setStatus("Rain begins.");
-        else if (g.weather == W_STORM) setStatus("A storm rolls in!");
-        else if (g.weather == W_SNOW)  setStatus("Snow begins to fall.");
-        else                           setStatus("The skies clear.");
-    }
-}
-
-// ============================================================
 // ANIMALS
 // ============================================================
 void tickAnimals() {
-    static int atick = 0; atick++;
     for (auto& e : g.entities) {
         if (!e.alive || e.owner != OWNER_NATURE) continue;
 
@@ -859,7 +792,7 @@ void tickAnimals() {
         // Random wander when idle (animals only — dens stay put). Wolves and
         // bears keep to the trees: they only drift to a forest tile, so they
         // live in the woods rather than spilling out onto open ground.
-        if (isUnit(e.type) && e.state == S_IDLE && atick % (35 + (e.id%25)) == 0) {
+        if (isUnit(e.type) && e.state == S_IDLE && g.tick % (35 + (e.id%25)) == 0) {
             int wx = e.x + (simRand()%9)-4, wy = e.y + (simRand()%9)-4;
             wx = std::max(1, std::min(wx, MAP_W-2));
             wy = std::max(1, std::min(wy, MAP_H-2));

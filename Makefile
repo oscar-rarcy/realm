@@ -5,7 +5,7 @@ PKG_CONFIG ?= pkg-config
 TARGET := realm
 # Object basenames, shared by both backends. Terminal objects build into
 # obj/, the SDL-shim objects into gui/ — so the repo root stays clean.
-OBJ_NAMES := main.o menu.o globals.o mapgen.o entity.o pathfind.o combat.o world.o ai.o render.o ui.o input.o display.o save.o commands.o net.o
+OBJ_NAMES := main.o menu.o globals.o mapgen.o entity.o pathfind.o combat.o world.o ai.o render.o ui.o input.o display.o save.o commands.o net.o weather.o
 OBJS := $(addprefix obj/,$(OBJ_NAMES))
 
 # Use wide ncurses for UTF-8/Unicode glyph output. Falls back to -lncursesw
@@ -98,6 +98,7 @@ check: all
 	  || (echo "FAIL: two runs of the same seed differ!"; exit 1)
 	./realm --test-raid
 	./realm --test-sow
+	./realm --test-save
 	@echo "OK all checks passed."
 
 # Friend-ready zip on the Desktop: Realm/ = Realm.app + the Gatekeeper /

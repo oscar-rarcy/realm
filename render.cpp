@@ -725,6 +725,54 @@ static void drawMapOverlays(int tileW) {
         }
     }
 
+    // Fog, sandstorm, blizzard: drifting veils over what you can still see.
+    // Fog hangs still in slow wisps; grit and snow stream with the wind.
+    if (g.weather == W_FOG || g.weather == W_SANDSTORM || g.weather == W_BLIZZARD) {
+        static const int kDX[8] = { 0, 1, 1, 1, 0,-1,-1,-1 };
+        static const int kDY[8] = {-1,-1, 0, 1, 1, 1, 0,-1 };
+        bool fog = (g.weather == W_FOG);
+        int frame = fog ? g.tick / 10 : g.tick / 2;
+        int density = fog ? 6 : (g.weather == W_BLIZZARD) ? 5 : 4;
+        int drift = fog ? 0 : frame;
+        int cp = fog ? CP_UI_DIM : (g.weather == W_BLIZZARD) ? CP_SNOW_FALL : CP_PROJ_ARROW;   // grit: gold on dark
+        for (int sy = 0; sy < g.viewH; sy++) for (int sx = 0; sx < g.viewW; sx++) {
+            int mx = g.viewX + sx, my = g.viewY + sy;
+            if (!inBounds(mx,my) || !g.map[my][mx].visible[g.localPlayer]) continue;
+            // Sample the veil upwind, so the pattern streams downwind.
+            int ux = mx - kDX[g.windDir & 7] * drift, uy = my - kDY[g.windDir & 7] * drift;
+            unsigned h = ((unsigned)(ux*73856093u) ^ (unsigned)(uy*19349663u) ^ (unsigned)((fog ? frame : 0)*83492791u));
+            if ((int)(h % 100) >= density) continue;
+            if (entityAt(mx, my)) continue;
+            char c = fog ? ((h >> 8) & 1 ? '~' : '-')
+                   : (g.weather == W_BLIZZARD) ? ((h >> 8) & 1 ? '*' : '.')
+                   : ((h >> 8) & 1 ? ',' : '.');
+            attron(COLOR_PAIR(cp) | (fog ? A_DIM : A_BOLD));
+            mvaddch(sy+2, sx * tileW, c);
+            attroff(COLOR_PAIR(cp) | (fog ? A_DIM : A_BOLD));
+        }
+    }
+
+    // Burning buildings: flames dance across the roof, smoke trails downwind.
+    for (auto& e : g.entities) {
+        if (!e.alive || e.burnTicks <= 0) continue;
+        auto& bs = STATS[e.type];
+        for (int dy = -1; dy < bs.sizeH; dy++) for (int dx = 0; dx < bs.sizeW; dx++) {
+            int fx = e.x + dx, fy = e.y + dy;
+            if (!inBounds(fx, fy) || !g.map[fy][fx].visible[g.localPlayer]) continue;
+            int sx = fx - g.viewX, sy = fy - g.viewY;
+            if (sx < 0 || sx >= g.viewW || sy < 0 || sy >= g.viewH) continue;
+            unsigned h = (unsigned)(fx*7919 + fy*104729 + (g.tick/3)*31);
+            if (dy < 0) {   // the row above the roof: flame tips and smoke
+                if (h % 3) continue;
+                if (entityAt(fx, fy)) continue;
+                attron(COLOR_PAIR(CP_UI_DIM)); mvaddch(sy+2, sx*tileW, (h>>4)&1 ? '\'' : '`'); attroff(COLOR_PAIR(CP_UI_DIM));
+            } else if ((h % 4) == 0) {
+                int fc = ((h>>3)&1) ? CP_LAVA_HOT : CP_LAVA;
+                attron(COLOR_PAIR(fc)|A_BOLD); mvaddch(sy+2, sx*tileW, (h>>5)&1 ? '^' : '*'); attroff(COLOR_PAIR(fc)|A_BOLD);
+            }
+        }
+    }
+
     // Ambient birds: a small flock drifts east across the sky. Render-only
     // flavour — never drawn over units or fog.
     {

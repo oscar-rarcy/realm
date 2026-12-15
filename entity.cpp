@@ -70,8 +70,9 @@ bool canStep(int fx, int fy, int tx, int ty, bool naval) {
     return g.map[fy][fx].terrain == T_HILLS || g.map[ty][tx].terrain == T_HILLS;
 }
 
-// Cloaking: at night or under storm, only short-range or torch-lit eyes see enemies.
-bool isConcealing() { return isNight() || g.weather == W_STORM; }
+// Cloaking: at night or under a blinding sky (storm, fog, sandstorm,
+// blizzard), only short-range or torch-lit eyes see enemies.
+bool isConcealing() { return isNight() || weatherBlinding(); }
 
 static bool detectMap[MAX_PLAYERS][MAP_H][MAP_W];
 static int  detectMapTick[MAX_PLAYERS] = {-1,-1,-1,-1};
@@ -480,9 +481,8 @@ void updateFog() {
     int nightPen = isNight() ? 3 : (isDusk()||isDawn()) ? 1 : 0;
     if (getSeason() == WINTER) nightPen += 1; // blizzards eat sight
     // Weather always impedes sight, stacking with night and winter — a rainstorm
-    // at night is genuinely dark. Storm is worse than rain/snow.
-    if      (g.weather == W_STORM)                          nightPen += 2;
-    else if (g.weather == W_RAIN || g.weather == W_SNOW)    nightPen += 1;
+    // at night is genuinely dark; fog, sandstorm and blizzard are near-blind.
+    nightPen += weatherSightPen();
     for (auto& e : g.entities) {
         if (!e.alive || e.owner >= OWNER_NATURE) continue;
         if (e.state == S_GARRISONED) continue;
@@ -590,7 +590,7 @@ static void capture(Entity& e) {
     e.path.clear(); e.pathIdx = 0; e.targetId = -1; e.holdPosition = 0;
     updateSupply(oldOwner); updateSupply(e.owner);
     if (captor->owner == g.localPlayer) setStatus("Prisoner taken!");
-    else if (oldOwner == 0) setStatus("One of your soldiers was captured!");
+    else if (oldOwner == g.localPlayer) setStatus("One of your soldiers was captured!");
 }
 
 // ============================================================
@@ -1120,6 +1120,10 @@ void tickEntity(Entity& e) {
                              ? CP_PROJ_BOULDER : CP_PROJ_ARROW;
                     spawnProjectile(e.x, e.y, t->x, t->y, pc, pcol);
                 }
+                // Siege shot carries burning pitch: a hit on a building may
+                // set it alight (wet weather damps it, drought and gales feed it).
+                if ((e.type == E_CATAPULT || e.type == E_TREBUCHET) && t->alive && isBuilding(t->type))
+                    igniteBuilding(*t, 4);
                 // Catapult splash: 1-tile radius around impact centre, ~1/3 of the
                 // raw damage to anyone but the prime target (per-victim building
                 // modifier still applies). Friendly fire is on.

@@ -556,7 +556,7 @@ void applyCommand(const Command& c) {
 // (same caveat as save files).
 // ============================================================
 static constexpr char REP_MAGIC[4] = {'R','L','R','P'};
-static constexpr int  REP_VERSION  = 13;  // v13: AI gather balancing + market trades change AI playback
+static constexpr int  REP_VERSION  = 14;  // v14: weather fronts, fire, floods/drought, firewood change playback
 
 // ---- Command codec ----
 // One binary layout — a flat int32 field sequence — shared by the replay
@@ -727,6 +727,16 @@ unsigned long long simStateHash() {
     fnv(h, g.tick);
     fnv(h, (long long)g.rngState);
     fnv(h, g.siteHoldOwner); fnv(h, g.siteHoldTicks);
+    fnv(h, g.weather); fnv(h, g.weatherTimer); fnv(h, g.nextWeather);
+    fnv(h, g.windDir); fnv(h, g.windStr); fnv(h, g.dryTicks);
+    fnv(h, g.drought); fnv(h, g.flooded); fnv(h, g.lastFogRoll);
+    fnv(h, g.winterSeverity);
+    // Terrain is sim state too (mud, floods, paving, thaw, quarrying) — fold
+    // a cheap digest of it in so a terrain-only desync can't hide.
+    for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) {
+        const Tile& t = g.map[y][x];
+        fnv(h, (int)t.terrain * 131 + t.seasonal * 7 + t.resources);
+    }
     for (int p = 0; p <= MAX_PLAYERS; p++) {
         const Player& pl = g.players[p];
         fnv(h, pl.gold); fnv(h, pl.wood); fnv(h, pl.food);
@@ -734,6 +744,7 @@ unsigned long long simStateHash() {
         fnv(h, pl.alive ? 1 : 0); fnv(h, pl.research);
         fnv(h, pl.era); fnv(h, pl.civ);
         fnv(h, pl.aiPersona); fnv(h, pl.aiWaveCd); fnv(h, pl.aiRaidCd);
+        fnv(h, pl.hearthsCold);
     }
     for (const auto& e : g.entities) {
         if (!e.alive) continue;
@@ -747,7 +758,7 @@ unsigned long long simStateHash() {
         fnv(h, e.morale); fnv(h, e.routTicks); fnv(h, e.chargeSteps);
         fnv(h, e.stamina); fnv(h, e.kills);
         fnv(h, e.prisoner); fnv(h, e.origOwner); fnv(h, e.captureTicks);
-        fnv(h, e.entrenchTicks);
+        fnv(h, e.entrenchTicks); fnv(h, e.burnTicks);
     }
     return h;
 }

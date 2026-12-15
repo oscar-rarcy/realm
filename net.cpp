@@ -82,7 +82,7 @@ static ssize_t nrecvfrom(int s, void* b, size_t n, sockaddr* a, socklen_t* al)
 // matching NET_PROTO_VERSION is required at the handshake.
 // ============================================================
 
-static const unsigned NET_PROTO_VERSION = 9;   // bump on ANY wire or sim-format change (v9: AI gathers by need, trades at market)
+static const unsigned NET_PROTO_VERSION = 10;  // bump on ANY wire or sim-format change (v10: weather fronts, fire, floods, firewood)
 
 // REALM_NET_TRACE=1: log every frame in/out (harness debugging).
 static bool netTrace() {

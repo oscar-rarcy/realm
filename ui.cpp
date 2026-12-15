@@ -70,15 +70,32 @@ void renderUI() {
     snprintf(resTxt, sizeof resTxt, "Gold:%-5d Wood:%-5d Food:%-5d Pop:%d/%d(+%d)",
              p.gold, p.wood, p.food, p.supply, p.supplyMax, popForecast);
     mvprintw(0, resX, "%s", resTxt);
+    // Sky cluster on the bar's right edge: "* Night  Winter Sandstorm // ->Blizzard".
+    // Built first so it can shrink on a narrow terminal — the forecast goes
+    // first, then the idle button yields, and the text clips rather than
+    // ever running over the resource readout.
+    static const char kWindGlyph[8] = {'^', '/', '>', '\\', 'v', '/', '<', '\\'};
+    char wind[3] = {0, 0, 0};   // the way the wind blows, doubled in a gale; blank when calm
+    if (g.windStr > 0) { wind[0] = kWindGlyph[g.windDir & 7]; if (g.windStr > 1) wind[1] = wind[0]; }
+    char sky[48];
+    snprintf(sky, sizeof sky, " %-5s %-6s %s %s", getTimeName(), getSeasonName(), weatherName(g.weather), wind);
+    // Forecast: a church or watchtower reads the next front off the horizon.
+    char fc[16] = "";
+    int lead = forecastLead(g.localPlayer);
+    if (lead > 0 && g.weatherTimer <= lead && g.nextWeather != g.weather)
+        snprintf(fc, sizeof fc, " ->%s", weatherName(g.nextWeather));
+    int resEnd = resX + (int)strlen(resTxt);
+    int skyW = 2 + (int)strlen(sky) + (int)strlen(fc);
+    if (maxX - skyW <= resEnd) { fc[0] = 0; skyW = 2 + (int)strlen(sky); }
+    int iconX = std::max(resEnd + 1, maxX - skyW);
+
     // The Idle readout is a button (AoE2 idle-villager bell): click it to jump
     // to the next idle peasant. Geometry stashed for input's mouse hit-test.
     char idleTxt[32];
     snprintf(idleTxt, sizeof idleTxt, " Idle:%d/%d ", idleCount, idleBldg);
-    g.idleBtnX = resX + (int)strlen(resTxt) + 1;
+    g.idleBtnX = resEnd + 1;
     g.idleBtnW = (int)strlen(idleTxt);
-    // The day/season/weather cluster owns the bar's right edge; on a narrow
-    // terminal the button yields to it rather than colliding.
-    if (g.idleBtnX + g.idleBtnW >= maxX - 22) {
+    if (g.idleBtnX + g.idleBtnW >= iconX) {
         g.idleBtnX = -1; g.idleBtnW = 0;
     } else if (idleCount > 0) {
         attron(COLOR_PAIR(CP_GOLD) | A_REVERSE | A_BOLD);
@@ -89,20 +106,27 @@ void renderUI() {
         mvprintw(0, g.idleBtnX, "%s", idleTxt);
     }
 
-    int iconX = maxX - 22;
-    if (getBrightness() > 0.5f) {
-        attron(COLOR_PAIR(CP_SUN)|A_BOLD);
-        mvprintw(0, iconX, "*");
-        attroff(COLOR_PAIR(CP_SUN)|A_BOLD);
-    } else {
-        attron(COLOR_PAIR(CP_MOON));
-        mvprintw(0, iconX, "o");
-        attroff(COLOR_PAIR(CP_MOON));
+    if (iconX < maxX - 1) {
+        if (getBrightness() > 0.5f) {
+            attron(COLOR_PAIR(CP_SUN)|A_BOLD);
+            mvprintw(0, iconX, "*");
+            attroff(COLOR_PAIR(CP_SUN)|A_BOLD);
+        } else {
+            attron(COLOR_PAIR(CP_MOON));
+            mvprintw(0, iconX, "o");
+            attroff(COLOR_PAIR(CP_MOON));
+        }
+        int room = maxX - iconX - 1;
+        attron(COLOR_PAIR(CP_UI_BAR));
+        mvprintw(0, iconX+1, "%.*s", room, sky);
+        attroff(COLOR_PAIR(CP_UI_BAR));
+        room -= (int)strlen(sky);
+        if (fc[0] && room >= (int)strlen(fc)) {
+            attron(COLOR_PAIR(CP_UI_ACCENT));
+            mvprintw(0, iconX + 1 + (int)strlen(sky), "%s", fc);
+            attroff(COLOR_PAIR(CP_UI_ACCENT));
+        }
     }
-    attron(COLOR_PAIR(CP_UI_BAR));
-    const char* wn = (g.weather == W_STORM) ? "Storm" : (g.weather == W_RAIN) ? "Rain " : (g.weather == W_SNOW) ? "Snow " : "Clear";
-    mvprintw(0, iconX+1, " %-5s %-6s %s", getTimeName(), getSeasonName(), wn);
-    attroff(COLOR_PAIR(CP_UI_BAR));
 
     // Terrain info bar
     attron(COLOR_PAIR(CP_UI_DIM)); mvhline(1, 0, '-', g.viewW); attroff(COLOR_PAIR(CP_UI_DIM));
@@ -335,6 +359,9 @@ void renderUI() {
             }
             iy++;
             attron(COLOR_PAIR(CP_UI_TEXT)); mvprintw(iy++, panelX+1, "%d / %d", sel->hp, sel->maxHp); attroff(COLOR_PAIR(CP_UI_TEXT));
+            if (sel->burnTicks > 0) {
+                attron(COLOR_PAIR(CP_HP_RED)|A_BOLD); mvprintw(iy++, panelX+1, "ON FIRE - send peasants"); attroff(COLOR_PAIR(CP_HP_RED)|A_BOLD);
+            }
             if (isUnit(sel->type)) {
                 // Live values: research, shield-wall and ale all show here.
                 attron(COLOR_PAIR(CP_UI_TEXT)); mvprintw(iy++, panelX+1, "ATK %-3d  RNG %-2d", unitAtk(*sel), unitRange(*sel)); attroff(COLOR_PAIR(CP_UI_TEXT));

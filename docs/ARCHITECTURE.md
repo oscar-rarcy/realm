@@ -18,7 +18,8 @@ replays, multiplayer and `make check` — protect it above all else.
 | `entity.cpp` | Time-of-day/season helpers, passability, spawn, fog (+cliff occlusion), depots/stockpiles, `tickEntity` state machine (incl. S_RAIDING), morale/rout/capture. |
 | `pathfind.cpp` | A* + `moveAlongPath` (re-validates every step). |
 | `combat.cpp` | Era/civ gates (`makeGate`, costs, train times), damage grammar (`DMG_TABLE`), orders, garrison, `killEntity`. |
-| `world.cpp` | Passive ticks (towers/farms/markets/taverns/prisoners), seasons/winter/thaw, weather, `checkWin` (annihilation + sacred-site domination). |
+| `world.cpp` | Passive ticks (towers/farms/markets/taverns/prisoners), seasons/winter/thaw (+ firewood/frostbite), paving, animals, `checkWin` (annihilation + sacred-site domination). |
+| `weather.cpp` | Weather fronts (current + pre-rolled `nextWeather`, read ahead by churches/towers), climate-flavoured rolls (fog, sandstorm, blizzard), wind, mud, building fire (lightning, drought, siege pitch; spread downwind, peasants/wells douse), spring floods + summer droughts (`Tile.seasonal`), winter firewood need. |
 | `ai.cpp` | Fog-honest intel (`aiKnows`), scouting rides, era-up, table-driven research, personas (Raider/Builder/Warlord), waves + plunder squads + site play, per-seat orchestration. |
 | `commands.cpp` | The funnel (`applyCommand`), the shared codec (`encode/decodeCommand` — replay file AND network wire), replays, `simStateHash`, the `RESEARCH[]` table. |
 | `net.cpp` | TCP lockstep transport, UDP LAN discovery, lobby handshake, D=3 scheduler, hash alarm, chat/pause/bye. Winsock port behind `_WIN32`. |
@@ -74,13 +75,20 @@ viability: open ground + never seal regions (carve lanes like Canyons).
 
 ### Change sim rules / hashed state
 Expect the `make check` baseline hash to change — that's fine, it only
-has to be IDENTICAL across two runs. Add new sim state to
+has to be IDENTICAL across two runs. Never keep sim state in a function-
+local `static` (a process-lifetime counter broke save/load and would
+desync a second match in one session); per-match caches need a reset
+hook called from `resetMatchState` and `loadGame` (see `aiResetCaches`). Add new sim state to
 `simStateHash()`, `saveGame`/`loadGame`, and reset in `resetMatchState`;
 bump `SAVE_VERSION` and `NET_PROTO_VERSION`.
 
 ## Testing map
 
-- `make check` — determinism + raid pipeline (run after everything).
+- `make check` — determinism + raid pipeline + farm pipeline + save/load
+  round-trip (`--test-save`: save mid-match, reload, replay 2500 ticks —
+  hashes must match). Run after everything.
+- `--verify` also prints a weather probe line (ticks under each sky, fires,
+  floods, droughts, cold-hearth cycles) — use it when tuning weather.
 - `--verify <seed> <ticks> <ais> <biome> <layout>` prints a per-seat
   probe (era/persona/army/raids/sites) — the balance-tuning tool.
 - Lockstep: two processes, `--net-host` / `--net-join`, compare hashes.

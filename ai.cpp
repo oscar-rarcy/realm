@@ -65,8 +65,11 @@ static int aiGatherKind(Terrain t) {
 // shares the peasant's region — otherwise the peasant walks to the cliff
 // foot, gives up, and the AI sends it straight back to the same seam.
 static int aiRegion[MAP_H][MAP_W];
+static int aiRegionTick = -1;   // tick the region map was built for; -1 = stale
+// New match or loaded save: the region map describes a different world.
+void aiResetCaches() { aiRegionTick = -1; }
 static void aiBuildRegions() {
-    static int builtTick = -1;
+    int& builtTick = aiRegionTick;
     if (builtTick == g.tick) return;
     builtTick = g.tick;
     for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) aiRegion[y][x] = -1;
@@ -101,8 +104,11 @@ static bool aiCanReach(const Entity& e, int tx, int ty) {
 // hard, a hoard barely at all — so a town sitting on 9000 wood sends its
 // next idle peasant to the gold seam instead of the nearest tree. Divided
 // by the crew already on it (+1) so a batch of idlers spreads out.
-static int aiGatherWant(const Player& p, int kind, int crew, bool haveFarms) {
+static int aiGatherWant(const Player& p, int kind, int crew, bool haveFarms, int firewood) {
     int stock = (kind == 0) ? p.gold : (kind == 1) ? p.wood : p.food;
+    // Autumn/winter: a winter's firewood (~30 hunger cycles) is spoken for.
+    if (kind == 1 && (getSeason() == AUTUMN || getSeason() == WINTER))
+        stock = std::max(0, stock - firewood * 30);
     int base  = (kind == 3) ? (haveFarms ? 20 : 60) : 100;   // berries top up, farms feed
     int want  = base * 400 / (stock + 200);                   // 0 stock = 2x, 1000 = 1/3x
     want = std::max(base / 4, std::min(base * 3, want));
@@ -124,6 +130,7 @@ void aiGather(int o) {
     const Player& p = g.players[o];
     int crew[4] = {0, 0, 0, 0};
     bool haveFarms = false;
+    int firewood = firewoodNeed(o);
     for (auto& e : g.entities) {
         if (!e.alive || e.owner != o) continue;
         if (e.type == E_FARM) haveFarms = true;
@@ -142,7 +149,7 @@ void aiGather(int o) {
                 if (d < nd && aiCanReach(e, x, y)) { nd = d; nx = x; ny = y; }
             }
             if (nx < 0) continue;
-            int score = aiGatherWant(p, k, crew[k], haveFarms) * 20 / (20 + nd);
+            int score = aiGatherWant(p, k, crew[k], haveFarms, firewood) * 20 / (20 + nd);
             if (score > bestScore) { bestScore = score; bx = nx; by = ny; bk = k; }
         }
         if (bx >= 0) { aiGatherAt(o, e, bx, by); crew[bk]++; }

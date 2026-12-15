@@ -14,7 +14,7 @@
 //   - Skips garbage corrupt files via fread return-value checks
 
 static constexpr char MAGIC[4] = {'R','L','M','2'};
-static constexpr int  SAVE_VERSION = 16; // v16: MAX_PLAYERS 4->8 (per-player arrays grew)
+static constexpr int  SAVE_VERSION = 17; // v17: weather fronts/wind/drought/flood, Tile.seasonal, Player.hearthsCold, Entity.burnTicks
 static constexpr int  MAX_ENTITIES = 100000;
 static constexpr int  MAX_VEC_LEN  = 50000;
 
@@ -90,6 +90,8 @@ bool saveGame(const char* path) {
     wr(f, g.rngState);
     wr(f, g.difficulty); wr(f, g.winterSeverity);
     wr(f, g.siteHoldOwner); wr(f, g.siteHoldTicks);
+    wr(f, g.nextWeather); wr(f, g.windDir); wr(f, g.windStr);
+    wr(f, g.dryTicks); wr(f, g.drought); wr(f, g.flooded); wr(f, g.lastFogRoll);
 
     // ----- PLAYERS, MAP -----
     wrBlock(f, g.players, sizeof(g.players));
@@ -128,7 +130,7 @@ bool saveGame(const char* path) {
         wr(f, e.morale); wr(f, e.routTicks); wr(f, e.chargeSteps);
         wr(f, e.stamina); wr(f, e.kills);
         wr(f, e.prisoner); wr(f, e.origOwner); wr(f, e.captureTicks);
-        wr(f, e.entrenchTicks);
+        wr(f, e.entrenchTicks); wr(f, e.burnTicks);
     }
 
     // Check the stream is healthy before committing.
@@ -170,6 +172,8 @@ bool loadGame(const char* path) {
     rd(f, g.rngState);
     rd(f, g.difficulty); rd(f, g.winterSeverity);
     rd(f, g.siteHoldOwner); rd(f, g.siteHoldTicks);
+    rd(f, g.nextWeather); rd(f, g.windDir); rd(f, g.windStr);
+    rd(f, g.dryTicks); rd(f, g.drought); rd(f, g.flooded); rd(f, g.lastFogRoll);
     // Re-derive the battlefield name from the persisted seed/layout/climate.
     g.mapName = makeMapName(g.simSeed, g.layoutChoice, g.biomeChoice);
     // Commands queued against the pre-load world would mis-target ids in
@@ -222,7 +226,7 @@ bool loadGame(const char* path) {
         rd(f, e.morale); rd(f, e.routTicks); rd(f, e.chargeSteps);
         rd(f, e.stamina); rd(f, e.kills);
         rd(f, e.prisoner); rd(f, e.origOwner); rd(f, e.captureTicks);
-        rd(f, e.entrenchTicks);
+        rd(f, e.entrenchTicks); rd(f, e.burnTicks);
         g.entities.push_back(e);
     }
 
@@ -239,6 +243,7 @@ bool loadGame(const char* path) {
     g.groupAssignPending = false;
     g.returnToMenu = false;
     resetDetectMapCache();
+    aiResetCaches();
     applyTeamColors();   // re-skin owner pairs from the loaded g.playerColor
     for (int p = 0; p < MAX_PLAYERS; p++) updateSupply(p);
     updateFog();

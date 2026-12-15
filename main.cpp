@@ -101,7 +101,9 @@ static void resetMatchState(unsigned long long seed) {
     for (int i = 0; i < 9; i++) g.controlGroups[i].clear();
     g.winner = -1; g.aiTimer = 0; g.farmTimer = 0; g.statusTimer = 0;
     g.statusMsg.clear();
-    g.weather = W_CLEAR; g.weatherTimer = 0;
+    g.weather = W_CLEAR; g.weatherTimer = 0; g.nextWeather = W_CLEAR;
+    g.windDir = 0; g.windStr = 0; g.dryTicks = 0; g.drought = 0; g.flooded = 0;
+    g.lastFogRoll = 0;   // initWeather() sets the real opening sky after mapgen
     g.buildPending = E_NONE; g.wallDragX = 0; g.wallDragY = 0;
     g.dayPhase = 0.25f; g.seasonPhase = 0.0f; g.year = 1; g.prevSeason = -1;
     g.prevTimePhase = 0; g.attackNotifyCd = 0;
@@ -111,16 +113,18 @@ static void resetMatchState(unsigned long long seed) {
     g.siteHoldOwner = -1; g.siteHoldTicks = 0;
     g.statSamples.clear();
     memset(g.statRaids, 0, sizeof g.statRaids);
+    g.statWeather = {};
     memset(g.statEraTick, 0, sizeof g.statEraTick);
     // g.difficulty is match config like biomeChoice — set by the splash /
     // replay header / verify harness before initGame; never reset here.
     // Invalidate per-tick detection cache so the new match (which starts at
     // tick=0 again) can't accidentally share a row with last match's tick 0.
     resetDetectMapCache();
+    aiResetCaches();
     // biomeChoice is set by showSplash before initGame is called; don't reset it here.
     for (int p = 0; p < MAX_PLAYERS; p++)
-        g.players[p] = {300, 200, 100, 0, 0, true, 0, 0, ERA_HAMLET, CIV_FREEHOLDERS, 0, 0};
-    g.players[OWNER_NATURE] = {0, 0, 0, 0, 0, true, 0, 0, ERA_HAMLET, CIV_FREEHOLDERS, 0, 0};
+        g.players[p] = {300, 200, 100, 0, 0, true, 0, 0, ERA_HAMLET, CIV_FREEHOLDERS, 0, 0, 0};
+    g.players[OWNER_NATURE] = {0, 0, 0, 0, 0, true, 0, 0, ERA_HAMLET, CIV_FREEHOLDERS, 0, 0, 0};
 }
 
 // Score and space out player spawns, place each side's Town Hall + peasants,
@@ -381,10 +385,15 @@ void initGame(int numAIs, unsigned long long seed) {
                           ? g.civChoice[pl] : roll;
         g.players[pl].aiPersona = mood;             // ignored for human seats
     }
+    // Wipe every tile before the generator runs: fields the generators don't
+    // write (path wear, scattered loot, seasonal water, fog memory) used to
+    // leak from the previous match played in the same session.
+    memset(g.map, 0, sizeof(g.map));
     generateMap();
     std::vector<Spawn> spawns;
     placeStartingPositions(numAIs, spawns);
     spawnWildlifeAndNeutrals(spawns);
+    initWeather();
     updateFog();
 }
 
@@ -407,7 +416,7 @@ void simTick() {
     applyPendingCommands();    // drain the queue (records to replay when live)
     for (int i = 0; i < (int)g.entities.size(); i++) tickEntity(g.entities[i]);
     tickSeasons(); tickThaw(); tickWinter();
-    tickWeather(); tickPaving();
+    tickWeather(); tickSeasonalWater(); tickFire(); tickPaving();
     tickTowers(); tickGates(); tickProjectiles(); tickFarms(); tickMarkets();
     tickSpoilage(); tickTaverns(); tickPrisoners();
     tickChurches(); tickAnimals(); tickAI(); updateFog();
@@ -522,6 +531,13 @@ static int runVerify(unsigned long long seed, int ticks, int numAIs, int biome, 
            seed, ticks, numAIs, simStateHash(), g.winner, sitesTotal,
            sitesHeld[0], sitesHeld[1], sitesHeld[2], sitesHeld[3],
            g.siteHoldOwner + 1, g.siteHoldTicks);
+    {   // Weather probe: did the sky actually do anything this match?
+        const auto& w = g.statWeather;
+        printf("  weather climate=%d clear/rain/storm/snow/fog/sand/blizz=%d/%d/%d/%d/%d/%d/%d fires=%d burned=%d floods=%d droughts=%d coldCycles=%d\n",
+               weatherClimate(), w.ticks[W_CLEAR], w.ticks[W_RAIN], w.ticks[W_STORM], w.ticks[W_SNOW],
+               w.ticks[W_FOG], w.ticks[W_SANDSTORM], w.ticks[W_BLIZZARD],
+               w.fires, w.burned, w.floods, w.droughts, w.coldCycles);
+    }
     // Per-seat balance probe: is anyone stuck in an era, starved, or wiped out?
     for (int pl = 0; pl < MAX_PLAYERS; pl++) {
         const Player& P = g.players[pl];
@@ -552,6 +568,37 @@ int main(int argc, char** argv) {
         int biome  = (argc >= 6) ? atoi(argv[5]) : 0;   // climate: Biome 0-4 / -1 mixed
         int layout = (argc >= 7) ? atoi(argv[6]) : 0;   // layout: Layout 0-4 / -1 random
         return runVerify(seed, std::max(1, ticks), std::max(1, std::min(MAX_PLAYERS - 1, numAIs)), biome, layout);
+    }
+
+    // --test-save: save/load must be lossless for the sim. Play an arid
+    // 3-AI match, save at a summer tick (drought/fire season) and a winter
+    // tick (firewood/blizzard), run 2500 more ticks, then reload and run the
+    // same 2500 again: the two end hashes must match. A field that's hashed
+    // or simulated but not saved (or a static cache that leaks across a
+    // load) shows up here as a mismatch.
+    if (argc >= 2 && strcmp(argv[1], "--test-save") == 0) {
+        g.biomeChoice = B_DESERT; g.layoutChoice = L_RIVER; g.difficulty = 1;
+        g.humanMask = 1; g.localPlayer = 0;
+        for (int i = 0; i < MAX_PLAYERS; i++) g.civChoice[i] = -1;
+        initGame(3, 4242);
+        const char* path = "realm-test-save.sav.tmpcheck";
+        int fails = 0;
+        for (int at : {15000, 21500}) {
+            while (g.tick < at) simTick();
+            if (!saveGame(path)) { fprintf(stderr, "save failed at %d\n", at); return 1; }
+            for (int i = 0; i < 2500; i++) simTick();
+            unsigned long long straight = simStateHash();
+            int endTick = g.tick;
+            if (!loadGame(path)) { fprintf(stderr, "load failed at %d\n", at); return 1; }
+            for (int i = 0; i < 2500; i++) simTick();
+            unsigned long long reloaded = simStateHash();
+            bool ok = (straight == reloaded && g.tick == endTick);
+            printf("save@%d +2500: straight=%016llx reloaded=%016llx %s\n",
+                   at, straight, reloaded, ok ? "OK" : "MISMATCH");
+            if (!ok) fails++;
+        }
+        remove(path);
+        return fails ? 1 : 0;
     }
 
     // --test-raid: headless check of the whole plunder pipeline. Stages a

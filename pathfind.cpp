@@ -216,8 +216,9 @@ void moveAlongPath(Entity& e) {
     // Weather: rain and storm bog down movement on natural ground.
     bool naturalGround = (ter==T_GRASS||ter==T_TALL_GRASS||ter==T_FLOWERS
             ||ter==T_MEADOW||ter==T_DIRT||ter==T_SAND||ter==T_DUNES);
-    if (g.weather != W_CLEAR && naturalGround)
-        spd += (g.weather == W_STORM) ? 2 : 1;
+    // Fog only hides things; it doesn't slow anyone.
+    if (naturalGround && g.weather != W_CLEAR && g.weather != W_FOG)
+        spd += (g.weather == W_STORM || g.weather == W_BLIZZARD) ? 2 : 1;
     // Mud season: spring soil swallows wheels. Siege engines crawl off-road —
     // launch your sieges in summer, or build roads first.
     if (getSeason() == SPRING

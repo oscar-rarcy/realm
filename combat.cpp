@@ -196,6 +196,10 @@ int unitRange(const Entity& e) {
     // An entrenched catapult (200 ticks unmoved) gains reach from its
     // prepared position — and loses it the moment it rolls.
     if (e.type == E_CATAPULT && e.entrenchTicks >= 200) rng += 1;
+    // Weather: rain slackens bowstrings (crossbows shrug it off — their
+    // niche); a sandstorm knocks every missile short.
+    if (rng > 1 && e.type == E_ARCHER && weatherWet()) rng -= 1;
+    if (rng > 1 && isRanged(e.type) && g.weather == W_SANDSTORM) rng -= 1;
     return rng;
 }
 

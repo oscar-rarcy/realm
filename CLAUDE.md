@@ -39,6 +39,7 @@ make web                   # browser build -> web/index.html (needs emcc);
 ./realm --verify S T N B L # headless: seed/ticks/AIs/biome/layout + probe
 ./realm --test-raid        # AI plunder pipeline end-to-end (exit 0 = pass)
 ./realm --test-sow         # player farm pipeline (sow 2x2 field, tend, bank)
+./realm --test-save        # save -> reload -> replay must reproduce the hash
 ./realm --net-host 3000 1  # + --net-join <ip> 3000 elsewhere: lockstep test
 REALM_NET_PAUSE_TEST=1 ./realm --net-host 3000 1  # 12s mid-match stall must survive
 ./realm --replay <file>    # watch a recording (also in-game REPLAYS menu)

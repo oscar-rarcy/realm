@@ -167,7 +167,12 @@ enum Layout    { L_CONTINENTAL, L_HIGHLANDS, L_DEEPWOODS, L_RIVER, L_ISLANDS, L_
                  L_CANYONS,  // badlands maze of stone gorges and gulches
                  LAYOUT_COUNT };
 enum Season    { SPRING = 0, SUMMER, AUTUMN, WINTER };
-enum Weather   { W_CLEAR = 0, W_RAIN, W_STORM, W_SNOW };
+enum Weather   { W_CLEAR = 0, W_RAIN, W_STORM, W_SNOW,
+                 W_FOG,        // dawn mist off water and bog: sight collapses, burns off by mid-morning
+                 W_SANDSTORM,  // arid climates' storm: blinding grit, arrows fly short, no mud
+                 W_BLIZZARD }; // cold climates / brutal winters: whiteout, deep frostbite
+// Broad weather character of the map, derived from its climate(s).
+enum WeatherClimate { WC_TEMPERATE = 0, WC_ARID, WC_COLD, WC_DAMP };
 
 // ============================================================
 // COLOR PAIR IDS  (used in both entity.cpp and render.cpp)
@@ -266,6 +271,10 @@ struct Tile {
     // Plunder: a destroyed depot scatters part of its stores onto its
     // footprint. Any land unit standing by picks loot up and hauls it home.
     int lootGold, lootWood, lootFood;
+    // Seasonal water (weather.cpp): spring floods and summer droughts
+    // re-terrain the riverbanks for a while. seasonal = 1 flooded, 2 dried;
+    // seasonOrig is what the tile goes back to when the water recedes/returns.
+    int seasonal; Terrain seasonOrig;
 };
 
 struct Entity {
@@ -308,6 +317,7 @@ struct Entity {
     int origOwner;     // who a prisoner belonged to (-1 otherwise)
     int captureTicks;  // routing while cornered by enemies: counts up to capture
     int entrenchTicks; // catapult standing still: >=200 entrenched (+1 range)
+    int burnTicks;     // buildings: >0 = ON FIRE for this many more ticks (weather.cpp)
 };
 
 struct Player {
@@ -319,6 +329,7 @@ struct Player {
     int civ;          // index into CIVS[]
     int aiPersona;    // AI temperament: 0 none, 1 Raider, 2 Builder, 3 Warlord
     int aiRaidCd;     // per-AI rate-limit for plunder squads
+    int hearthsCold;  // winter: 1 = ran out of firewood — shelter no longer warms
 };
 
 // ============================================================
@@ -389,7 +400,15 @@ struct Game {
     int prevTimePhase;    // 0=day 1=dusk 2=night 3=dawn; for transition messages
     int attackNotifyCd;  // ticks until next "Under attack" message is allowed
     int weather;          // current Weather state
-    int weatherTimer;     // ticks until next weather change roll
+    int weatherTimer;     // ticks until nextWeather arrives
+    // Weather front (weather.cpp) — all SIM STATE (saved + hashed):
+    int nextWeather;      // pre-rolled next state: what churches/towers forecast
+    int windDir;          // 0..7 = N,NE,E,SE,S,SW,W,NW (the way the wind BLOWS)
+    int windStr;          // 0 calm, 1 breeze, 2 gale
+    int dryTicks;         // ticks since the last rain — feeds summer drought
+    int drought;          // 1 while a drought holds (rivers low, fields thirsty)
+    int flooded;          // spring flood: 0 not yet rolled this spring, 1 up, 2 spent
+    int lastFogRoll;      // tick of the last dawn-fog roll (one per dawn)
     // Civ choices per seat: -1 = roll one from the seed in initGame. Match
     // config like biomeChoice — set by splash/lobby/replay header, identical
     // on every machine, NOT reset by resetMatchState.
@@ -420,6 +439,10 @@ struct Game {
     // Match statistics (presentation only — never saved or hashed; both
     // machines in MP derive identical numbers from the shared sim anyway).
     int statRaids[MAX_PLAYERS + 1] = {};   // successful stockyard thefts per seat
+    // Weather probe (--verify balance line): ticks under each sky, fires
+    // lit / buildings lost to them, floods, droughts, cold-hearth cycles.
+    struct WeatherStats { int ticks[W_BLIZZARD + 1]; int fires, burned, floods, droughts, coldCycles; };
+    WeatherStats statWeather = {};
     int statEraTick[MAX_PLAYERS][ERA_COUNT] = {};   // when each seat reached each era
     struct StatSample { short army[MAX_PLAYERS]; short work[MAX_PLAYERS]; int wealth[MAX_PLAYERS]; };
     std::vector<StatSample> statSamples;    // sampled every 250 ticks for the charts
@@ -552,6 +575,20 @@ void depositToNearest(int owner, int gold, int wood, int foodKind, int food, int
 void tickEntity(Entity& e);
 void updateFog();
 
+// weather.cpp — weather fronts, forecasts, wind, fire, floods, drought
+const char* weatherName(int w);
+int  weatherClimate();              // WeatherClimate of this map
+bool weatherWet();                  // rain / storm: wet bowstrings, fire douses
+bool weatherBlinding();             // fog / sandstorm / blizzard / storm: concealment
+int  weatherSightPen();             // tiles of sight the sky takes away
+int  forecastLead(int player);      // ticks ahead this player can read the sky (0 = none)
+void initWeather();                 // match start: wind + first front
+void igniteBuilding(Entity& b, int chance100);   // fire attempt (weather-scaled)
+bool fireImmune(EntityType t);
+void tickFire();
+void tickSeasonalWater();
+int  firewoodNeed(int player);      // wood burned per winter cycle by this player's hearths
+
 // world.cpp — passive ticks, seasons, weather, win
 void tickTowers();
 void tickGates();
@@ -580,6 +617,7 @@ Entity* aiBldg(int owner,EntityType t);
 void    aiGather(int owner);
 void    aiBuildSpot(int owner,EntityType bt,int& ox,int& oy);
 void    tickAI();
+void    aiResetCaches();   // drop per-match AI caches (new match / load)
 
 // render.cpp — world/terrain; ui.cpp — HUD, panel, minimap, menus
 void initColors();
@@ -615,7 +653,7 @@ bool replayPlaying();
 void replayStopPlayback();            // back to live play (splash replay browser)
 
 // commands.cpp — desync detector
-unsigned long long simStateHash();    // FNV-1a over entities + players + RNG state
+unsigned long long simStateHash();    // FNV-1a over entities + players + weather + terrain + RNG state
 void simHashTick();                   // REALM_HASH=1: append tick/hash to realm-hash.log every 100 ticks
 
 // ============================================================
