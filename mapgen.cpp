@@ -620,7 +620,12 @@ static void finishLayout() {
     applySteppeFeatures();
     applyMoorFeatures();
     for (int i = 0; i < 16; i++)
-        placeGoldCluster(15 + simRand()%(MAP_W-30), 15 + simRand()%(MAP_H-30), 3 + simRand()%3);
+    {   // Rolls hoisted into sequenced locals: argument evaluation order is
+        // unspecified (clang: left-to-right, GCC: right-to-left), so rolls
+        // inside one call's arguments gave Mac and PC different maps.
+        int gx = 15 + simRand()%(MAP_W-30), gy = 15 + simRand()%(MAP_H-30), gn = 3 + simRand()%3;
+        placeGoldCluster(gx, gy, gn);
+    }
     // Berry patches on open grass.
     for (int i = 0; i < 18; i++) {
         int bx = 10 + simRand()%(MAP_W-20), by = 10 + simRand()%(MAP_H-20), sz = 1 + simRand()%3;
@@ -1016,8 +1021,9 @@ static void generateCanyonsMap() {
         else             t.terrain = T_GRASS;
     }
     // Rock walls: long winding ridges in both directions carve the maze.
-    for (int k = 0; k < 3; k++) drawRidge(true,  MAP_H*(k+1)/4 + (simRand()%12)-6, 2 + simRand()%2);
-    for (int k = 0; k < 3; k++) drawRidge(false, MAP_W*(k+1)/4 + (simRand()%14)-7, 2 + simRand()%2);
+    // (Rolls sequenced in locals — see placeGoldCluster note: arg order is unspecified.)
+    for (int k = 0; k < 3; k++) { int at = MAP_H*(k+1)/4 + (simRand()%12)-6, w = 2 + simRand()%2; drawRidge(true,  at, w); }
+    for (int k = 0; k < 3; k++) { int at = MAP_W*(k+1)/4 + (simRand()%14)-7, w = 2 + simRand()%2; drawRidge(false, at, w); }
     // Guaranteed broad lanes so no spawn is ever sealed in: one clear cross.
     auto lane = [&](bool horizL, int pos) {
         int along = horizL ? MAP_W : MAP_H;
@@ -1269,7 +1275,12 @@ void generateMap() {
     // Gold — scattered medium deposits. Spawn-point gold is added later
     // by main.cpp once spawn positions are chosen.
     for (int i = 0; i < 14; i++)
-        placeGoldCluster(15 + simRand()%(MAP_W-30), 15 + simRand()%(MAP_H-30), 3 + simRand()%3);
+    {   // Rolls hoisted into sequenced locals: argument evaluation order is
+        // unspecified (clang: left-to-right, GCC: right-to-left), so rolls
+        // inside one call's arguments gave Mac and PC different maps.
+        int gx = 15 + simRand()%(MAP_W-30), gy = 15 + simRand()%(MAP_H-30), gn = 3 + simRand()%3;
+        placeGoldCluster(gx, gy, gn);
+    }
     // Signature gold lode: one extra-rich deposit somewhere mid-map — a
     // strategic landmark worth contesting.
     {

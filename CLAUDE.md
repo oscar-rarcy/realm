@@ -53,6 +53,11 @@ REALM_NET_PAUSE_TEST=1 ./realm --net-host 3000 1  # 12s mid-match stall must sur
   made Mac-vs-PC matches diverge from tick 0. CI's cross-platform job
   compares hashes from all three OSes. Likewise no sim state in
   function-local statics (broke save/load).
+- **Never put two `simRand()` calls in one call's argument list** (or
+  either side of one `+`/`-`): evaluation order is unspecified — clang
+  goes left-to-right, GCC right-to-left — so Mac and PC drew different
+  maps. Roll into named locals first. No libm trig in the sim either:
+  use `detSin`/`detCos`.
 
 - **Never edit by slicing between two text markers without asserting the
   slice's contents** — one such edit silently deleted the entity
