@@ -816,12 +816,15 @@ void checkWin() {
         bool hasBase = false;
         for (auto& e : g.entities)
             if (e.alive && e.owner==p && (e.type==E_TOWNHALL||e.type==E_CASTLE)) { hasBase=true; break; }
-        if (!hasBase) g.players[p].alive = false;
+        if (!hasBase) { g.players[p].alive = false; g.statDeathTick[p] = g.tick; }
         else { aliveCount++; lastAlive = p; }
     }
     // Match resolved: one side (or nobody) left standing. Both machines in a
     // network game reach this on the same tick — alive flags are sim state.
-    if (aliveCount <= 1) { g.winner = lastAlive; g.mode = M_GAME_OVER; return; }
+    if (aliveCount <= 1) {
+        if (g.winner < 0 && g.statWinTick == 0) { g.statWinTick = g.tick; g.statWinKind = 1; }
+        g.winner = lastAlive; g.mode = M_GAME_OVER; return;
+    }
 
     // === SACRED-SITE DOMINATION ===
     // Count the map's claimable sites per holder. Hold the majority and a
@@ -855,6 +858,7 @@ void checkWin() {
                 setStatus(std::string(leader == g.localPlayer ? "Your" : "The enemy's")
                           + " claim on the sites is half sworn — the bells grow louder!");
             if (g.siteHoldTicks >= SITE_HOLD_TICKS) {
+                if (g.statWinTick == 0) { g.statWinTick = g.tick; g.statWinKind = 2; }
                 g.winner = leader; g.mode = M_GAME_OVER;
                 return;
             }
@@ -863,6 +867,6 @@ void checkWin() {
     // Solo-human defeat ends the match immediately — no point watching the AIs
     // fight each other. With two humans the fallen one spectates to the end
     // (halting the sim locally would stall the opponent's lockstep).
-    bool soloHuman = (g.humanMask & (g.humanMask - 1)) == 0;
+    bool soloHuman = g.humanMask != 0 && (g.humanMask & (g.humanMask - 1)) == 0;
     if (soloHuman && !g.players[g.localPlayer].alive) { g.winner = -1; g.mode = M_GAME_OVER; }
 }

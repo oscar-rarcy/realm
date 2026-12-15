@@ -444,6 +444,9 @@ struct Game {
     struct WeatherStats { int ticks[W_BLIZZARD + 1]; int fires, burned, floods, droughts, coldCycles; };
     WeatherStats statWeather = {};
     int statEraTick[MAX_PLAYERS][ERA_COUNT] = {};   // when each seat reached each era
+    int statDeathTick[MAX_PLAYERS] = {};             // when each seat lost its last hall (0 = never)
+    int statWinTick = 0;                             // when the match resolved (0 = still going)
+    int statWinKind = 0;                             // 1 conquest, 2 sacred-site domination
     struct StatSample { short army[MAX_PLAYERS]; short work[MAX_PLAYERS]; int wealth[MAX_PLAYERS]; };
     std::vector<StatSample> statSamples;    // sampled every 250 ticks for the charts
     // Save/Load overlay (M_SAVELOAD): transient UI state — never saved/hashed.
@@ -609,7 +612,7 @@ void checkWin();
 // Combat-feel helpers (entity.cpp / combat.cpp)
 bool hasMorale(EntityType t);   // units that can break and rout
 
-// entity.cpp — AI
+// ai.cpp — AI helpers + per-tick orchestration
 int     aiCount(int owner,EntityType t);
 int     aiCountAll(int owner,EntityType t);
 Entity* aiIdle(int owner,EntityType t);

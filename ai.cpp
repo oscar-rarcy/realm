@@ -543,7 +543,7 @@ static void aiProduceAndTrain(const AICtx& cx) {
     }
 
     // === LATE-GAME UPGRADE: Castle ===
-    // Castle (100g+250w, 4x4) replaces or supplements the TH — more HP, more supply,
+    // Castle (STATS costs; 3x3 keep in a 7x7 compound) replaces or supplements the TH — more HP, more supply,
     // and gives the AI a hardened anchor for late-game sieges.
     if (aiCan(o,E_CASTLE) && aiCountAll(o,E_CASTLE) == 0 && mil + kni >= 8 && p.gold >= STATS[E_CASTLE].costGold && p.wood >= STATS[E_CASTLE].costWood) {
         Entity* b = aiWorker(o);

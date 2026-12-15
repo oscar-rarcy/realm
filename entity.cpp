@@ -75,7 +75,7 @@ bool canStep(int fx, int fy, int tx, int ty, bool naval) {
 bool isConcealing() { return isNight() || weatherBlinding(); }
 
 static bool detectMap[MAX_PLAYERS][MAP_H][MAP_W];
-static int  detectMapTick[MAX_PLAYERS] = {-1,-1,-1,-1};
+static int  detectMapTick[MAX_PLAYERS];   // -1 = stale; resetDetectMapCache() runs at every match start/load
 
 // Force the detect-map cache to rebuild on its next access. Called from initGame
 // so stale data from a previous match can't be served up at the new tick 0.

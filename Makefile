@@ -37,6 +37,14 @@ GUI_TARGET := realm-gui
 GUI_OBJS   := $(addprefix gui/,$(OBJ_NAMES)) gui/sdl_shim.o
 SDL_CFLAGS := $(shell $(PKG_CONFIG) --cflags sdl2 SDL2_ttf SDL2_mixer 2>/dev/null)
 SDL_LIBS   := $(shell $(PKG_CONFIG) --libs sdl2 SDL2_ttf SDL2_mixer 2>/dev/null)
+# Late-2026 Homebrew/MSYS2 replaced SDL2 with sdl2-compat (SDL2's API over
+# SDL3), which ships sdl2-compat.pc but no sdl2.pc — so the query above fails
+# because SDL2_ttf.pc/SDL2_mixer.pc still "Require: sdl2". sdl2-config is
+# still shipped and the ttf/mixer headers sit beside SDL.h, so fall back.
+ifeq ($(strip $(SDL_LIBS)),)
+SDL_CFLAGS := $(shell sdl2-config --cflags 2>/dev/null)
+SDL_LIBS   := $(shell sdl2-config --libs 2>/dev/null) -lSDL2_ttf -lSDL2_mixer
+endif
 ifeq ($(OS),Windows_NT)
 # We define main() ourselves (SDL_MAIN_HANDLED in sdl_shim.cpp). MSYS2's
 # sdl2.pc plays the whole SDL_main game: -Dmain=SDL_main in Cflags renames

@@ -29,8 +29,17 @@ jobs:
           [ "$(cat a.txt)" = "$(cat b.txt)" ]
           ./realm-gui --verify 12345 3000 2 | head -1 | tee c.txt
           [ "$(cat a.txt)" = "$(cat c.txt)" ]
-      - name: raid pipeline
-        run: ./realm --test-raid
+      - name: pipelines (raid, sow, save/load round-trip)
+        run: |
+          ./realm --test-raid
+          ./realm --test-sow
+          ./realm --test-save
+      - name: cross-platform hash (a full year, every season and weather)
+        run: ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-linux.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xhash-linux
+          path: xhash-linux.txt
       - uses: actions/upload-artifact@v4
         with:
           name: realm-linux-x86_64
@@ -43,7 +52,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: deps
-        run: brew install sdl2 sdl2_ttf sdl2_mixer pkg-config || true
+        run: |
+          brew install sdl2 sdl2_ttf sdl2_mixer pkg-config || true
+          pkg-config --list-all | grep -i sdl || true
+          sdl2-config --version --cflags || true
       - name: terminal build
         run: make -j"$(sysctl -n hw.ncpu)"
       - name: sdl build
@@ -53,8 +65,17 @@ jobs:
           ./realm --verify 12345 3000 2 | head -1 | tee a.txt
           ./realm --verify 12345 3000 2 | head -1 | tee b.txt
           [ "$(cat a.txt)" = "$(cat b.txt)" ]
-      - name: raid pipeline
-        run: ./realm --test-raid
+      - name: pipelines (raid, sow, save/load round-trip)
+        run: |
+          ./realm --test-raid
+          ./realm --test-sow
+          ./realm --test-save
+      - name: cross-platform hash (a full year, every season and weather)
+        run: ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-macos.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xhash-macos
+          path: xhash-macos.txt
       - uses: actions/upload-artifact@v4
         with:
           name: realm-macos-arm64
@@ -71,18 +92,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          # MINGW64 dropped SDL2_ttf/SDL2_mixer in late 2026; UCRT64 still
+          # ships them (sdl2-compat pulled in as their SDL2).
+          msystem: UCRT64
           update: true
           install: >-
             make
-            pkg-config
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-SDL2
-            mingw-w64-x86_64-SDL2_ttf
-            mingw-w64-x86_64-SDL2_mixer
-            mingw-w64-x86_64-ncurses
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-sdl2-ttf
+            mingw-w64-ucrt-x86_64-sdl2-mixer
+            mingw-w64-ucrt-x86_64-ncurses
       - name: sdl build
-        run: make gui-build CXX=g++ -j4
+        run: |
+          pkg-config --list-all | grep -i sdl || true
+          sdl2-config --version --cflags --libs || true
+          make gui-build CXX=g++ -j4
       - name: terminal build (ncursesw)
         run: make CXX=g++ -j4
       - name: determinism
@@ -90,6 +115,17 @@ jobs:
           ./realm --verify 12345 3000 2 | head -1 | tee a.txt
           ./realm --verify 12345 3000 2 | head -1 | tee b.txt
           [ "$(cat a.txt)" = "$(cat b.txt)" ]
+      - name: pipelines (raid, sow, save/load round-trip)
+        run: |
+          ./realm --test-raid
+          ./realm --test-sow
+          ./realm --test-save
+      - name: cross-platform hash (a full year, every season and weather)
+        run: ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xhash-windows
+          path: xhash-windows.txt
       - uses: actions/upload-artifact@v4
         with:
           name: realm-windows-x86_64
@@ -99,3 +135,19 @@ jobs:
             realm
             realm-gui
           if-no-files-found: warn
+
+  # Lockstep multiplayer between a Mac and a Windows PC only works if the sim
+  # is bit-identical across compilers and libms. Each platform ran the same
+  # year-long match above; every hash must match.
+  cross-platform:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: xhash-*
+          merge-multiple: true
+      - name: compare
+        run: |
+          cat xhash-*.txt
+          [ "$(sort -u xhash-*.txt | wc -l)" = "1" ] || { echo "Platforms disagree: cross-platform multiplayer would desync"; exit 1; }

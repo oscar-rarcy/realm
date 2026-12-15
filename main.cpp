@@ -115,6 +115,8 @@ static void resetMatchState(unsigned long long seed) {
     memset(g.statRaids, 0, sizeof g.statRaids);
     g.statWeather = {};
     memset(g.statEraTick, 0, sizeof g.statEraTick);
+    memset(g.statDeathTick, 0, sizeof g.statDeathTick);
+    g.statWinTick = 0; g.statWinKind = 0;
     // g.difficulty is match config like biomeChoice — set by the splash /
     // replay header / verify harness before initGame; never reset here.
     // Invalidate per-tick detection cache so the new match (which starts at
@@ -517,7 +519,10 @@ static int runVerify(unsigned long long seed, int ticks, int numAIs, int biome, 
     g.biomeChoice  = biome;   // climate; -1 = mixed
     g.layoutChoice = layout;  // -1 = random (resolved in initGame)
     g.difficulty   = 1;
-    g.humanMask    = 1; g.localPlayer = 0;
+    // REALM_VERIFY_ALLAI=1: seat 0 is AI-driven too (balance sweeps without
+    // an idle human who always dies first and skews the numbers).
+    const char* allAi = getenv("REALM_VERIFY_ALLAI");
+    g.humanMask    = (allAi && *allAi == '1') ? 0 : 1; g.localPlayer = 0;
     for (int i = 0; i < MAX_PLAYERS; i++) g.civChoice[i] = -1;
     initGame(numAIs, seed);
     for (int i = 0; i < ticks; i++) simTick();
@@ -531,6 +536,9 @@ static int runVerify(unsigned long long seed, int ticks, int numAIs, int biome, 
            seed, ticks, numAIs, simStateHash(), g.winner, sitesTotal,
            sitesHeld[0], sitesHeld[1], sitesHeld[2], sitesHeld[3],
            g.siteHoldOwner + 1, g.siteHoldTicks);
+    // (The first line's format is the make-check/CI determinism key — keep it
+    // stable; held= shows seats 1-4 only. Everything else goes below.)
+    printf("  match winTick=%d winKind=%d layout=%d\n", g.statWinTick, g.statWinKind, g.layoutChoice);
     {   // Weather probe: did the sky actually do anything this match?
         const auto& w = g.statWeather;
         printf("  weather climate=%d clear/rain/storm/snow/fog/sand/blizz=%d/%d/%d/%d/%d/%d/%d fires=%d burned=%d floods=%d droughts=%d coldCycles=%d\n",
@@ -549,10 +557,11 @@ static int runVerify(unsigned long long seed, int ticks, int numAIs, int biome, 
             else if (isBuilding(e.type)) { blds++; if (e.type == E_FARM) farms++; }
         }
         if (peas + mili + blds == 0 && !P.alive && pl > numAIs) continue;   // never seated
-        printf("  P%d %-12s era=%-10s persona=%d %s peas=%d mil=%d blds=%d farms=%d g/w/f=%d/%d/%d research=%03x raids=%d\n",
+        printf("  P%d %-12s era=%-10s persona=%d %s peas=%d mil=%d blds=%d farms=%d g/w/f=%d/%d/%d research=%03x raids=%d eraT=%d/%d died=%d\n",
                pl + 1, CIVS[P.civ].name, eraName(P.era), P.aiPersona,
                P.alive ? "alive" : "DEAD ", peas, mili, blds, farms, P.gold, P.wood, P.food, P.research,
-               g.statRaids[pl]);
+               g.statRaids[pl], g.statEraTick[pl][ERA_TOWNSHIP], g.statEraTick[pl][ERA_STRONGHOLD],
+               g.statDeathTick[pl]);
     }
     return 0;
 }
