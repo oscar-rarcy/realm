@@ -639,19 +639,8 @@ static bool autoHarvestNear(Entity& e, int ox, int oy, int wantType, int rad) {
     return e.state == S_GATHERING;
 }
 
-void tickEntity(Entity& e) {
-    if (!e.alive) return;
-    if (e.alertTicks > 0) e.alertTicks--;
-    if (e.aleTicks > 0) e.aleTicks--;
-    // Tavern feast cooldown (atkCd is unused on non-attacking buildings).
-    if (e.type == E_TAVERN && e.atkCd > 0) e.atkCd--;
-    // Prisoners are inert: they only shuffle along the march path tickPrisoners
-    // set for them (toward the captor's hold), and otherwise do nothing.
-    if (e.prisoner) {
-        if (e.state == S_MOVING) moveAlongPath(e);
-        return;
-    }
-    // --- Combat feel: morale, stamina, entrenchment (docs/combat-feel) ---
+// Combat feel: morale, stamina, entrenchment (docs/combat-feel).
+static void tickCombatFeel(Entity& e) {
     if (isUnit(e.type) && e.owner < OWNER_NATURE) {
         // Catapults entrench by standing still; rolling resets the dig-in.
         if (e.type == E_CATAPULT) {
@@ -693,22 +682,10 @@ void tickEntity(Entity& e) {
             if (e.morale <= 0 && e.state != S_ROUTING) beginRout(e);
         }
     }
-    // Pop the next queued waypoint when the unit goes idle.
-    // Patrol mode rotates the waypoint to the back of the queue so the unit loops.
-    if (e.state == S_IDLE && !e.waypoints.empty() && isUnit(e.type) && !isNaval(e.type)
-            && e.holdPosition == 0 && e.retreating == 0) {
-        auto wp = e.waypoints.front();
-        e.waypoints.erase(e.waypoints.begin());
-        if (e.patrolMode) e.waypoints.push_back(wp);
-        // Command queue: a queued waypoint that lands on a resource is a
-        // GATHER order (e.g. "build here, then go mine that gold"); patrol
-        // waypoints always just move.
-        if (e.type == E_PEASANT && !e.patrolMode && isGatherTile(wp.first, wp.second))
-            orderGather(e, wp.first, wp.second);
-        else
-            orderMove(e, wp.first, wp.second);
-    }
-    // Building production
+}
+
+// Building production: train the queue, muster when supply allows.
+static void tickProduction(Entity& e) {
     if (e.producing != E_NONE && !e.underConstruction) {
         int bonus = 0;
         for (auto& o : g.entities)
@@ -767,7 +744,10 @@ void tickEntity(Entity& e) {
           }
         }
     }
-    // Research progress (Blacksmith). Independent of unit production.
+}
+
+// Research progress (Blacksmith / era advance). Independent of production.
+static void tickResearch(Entity& e) {
     if (e.researching != 0 && !e.underConstruction) {
         e.prodProgress += 1;
         if (e.prodProgress >= e.prodTime) {
@@ -793,58 +773,771 @@ void tickEntity(Entity& e) {
             }
         }
     }
-    // Construction progress
-    if (e.underConstruction) {
-        bool hasBuilder = false;
-        for (auto& o : g.entities) {
-            if (!o.alive || o.owner!=e.owner || o.state!=S_BUILDING || o.targetId!=e.id) continue;
-            // Require adjacency to the building footprint, not just proximity to its origin
-            int bx2 = e.x + STATS[e.type].sizeW - 1, by2 = e.y + STATS[e.type].sizeH - 1;
-            int cx = std::max(e.x, std::min(o.x, bx2));
-            int cy = std::max(e.y, std::min(o.y, by2));
-            if (dist(o.x, o.y, cx, cy) <= 1) hasBuilder = true;
+}
+
+// Construction progress: builders adjacent to the footprint raise it.
+static void tickConstruction(Entity& e) {
+    bool hasBuilder = false;
+    for (auto& o : g.entities) {
+        if (!o.alive || o.owner!=e.owner || o.state!=S_BUILDING || o.targetId!=e.id) continue;
+        // Require adjacency to the building footprint, not just proximity to its origin
+        int bx2 = e.x + STATS[e.type].sizeW - 1, by2 = e.y + STATS[e.type].sizeH - 1;
+        int cx = std::max(e.x, std::min(o.x, bx2));
+        int cy = std::max(e.y, std::min(o.y, by2));
+        if (dist(o.x, o.y, cx, cy) <= 1) hasBuilder = true;
+    }
+    if (hasBuilder) {
+        e.hp += 2;
+        if (e.hp >= e.maxHp) {
+            e.hp = e.maxHp; e.underConstruction = false; updateSupply(e.owner);
+            notify(e.owner, std::string(STATS[e.type].name) + " complete!");
+            // A finished bridge becomes terrain: the scaffold entity goes
+            // away and the tile itself turns into a fast, land-passable
+            // span (T_BRIDGE survives winter — it isn't water anymore).
+            if (e.type == E_BRIDGE) {
+                g.map[e.y][e.x].terrain = T_BRIDGE;
+                g.map[e.y][e.x].preWinterTerrain = T_BRIDGE;
+                g.map[e.y][e.x].resources = 0;
+                e.alive = false; e.state = S_DEAD;
+                return;
+            }
+            // Resource depots send their builder straight to work the
+            // resource they were raised to serve (if any is in the vicinity).
+            int harvestType = (e.type==E_LUMBER_CAMP) ? 1
+                            : (e.type==E_MINING_CAMP) ? 0
+                            : (e.type==E_MILL)        ? 3 : -1;
+            for (auto& o : g.entities) {
+                if (!o.alive || o.state!=S_BUILDING || o.targetId!=e.id) continue;
+                // For farms: keep tending — S_BUILDING handler routes to its farm branch.
+                if (e.type == E_FARM) continue;
+                if (harvestType >= 0 && autoHarvestNear(o, e.x, e.y, harvestType, 12)) continue;
+                // For other structures: cast around for the nearest in-progress build
+                // (any owner==o.owner site under construction) and continue helping.
+                Entity* next = nullptr; int bestD = 99999;
+                for (auto& b : g.entities) {
+                    if (!b.alive || b.owner != o.owner || !b.underConstruction || !isBuilding(b.type)) continue;
+                    if (b.id == e.id) continue;
+                    int d = mdist(o.x, o.y, b.x, b.y);
+                    if (d < bestD) { bestD = d; next = &b; }
+                }
+                if (next) orderHelp(o, next->id);
+                else o.state = S_IDLE;
+            }
         }
-        if (hasBuilder) {
-            e.hp += 2;
-            if (e.hp >= e.maxHp) {
-                e.hp = e.maxHp; e.underConstruction = false; updateSupply(e.owner);
-                notify(e.owner, std::string(STATS[e.type].name) + " complete!");
-                // A finished bridge becomes terrain: the scaffold entity goes
-                // away and the tile itself turns into a fast, land-passable
-                // span (T_BRIDGE survives winter — it isn't water anymore).
-                if (e.type == E_BRIDGE) {
-                    g.map[e.y][e.x].terrain = T_BRIDGE;
-                    g.map[e.y][e.x].preWinterTerrain = T_BRIDGE;
-                    g.map[e.y][e.x].resources = 0;
-                    e.alive = false; e.state = S_DEAD;
-                    return;
+    }
+}
+
+// Idle: auto-aggro, auto-work, retreat re-path, farm/peasant chores.
+static void tickIdle(Entity& e) {
+    // Retreating unit re-paths toward safety if it ended up idle.
+    if (e.retreating) {
+        Entity* haven = findSafeHaven(e);
+        if (haven && dist(e.x, e.y, haven->x, haven->y) > 2) {
+            e.state = S_MOVING;
+            e.path = findPathFor(e, haven->x, haven->y); e.pathIdx = 0;
+            e.targetX = haven->x; e.targetY = haven->y;
+        } else { e.retreating = 0; } // arrived — stand down
+        return;
+    }
+    // Anti-bunching: idle units don't linger stacked on one tile. The
+    // lowest-id occupant keeps the spot; everyone else steps to a free
+    // neighbouring tile. Throttled and deterministic (pure sim state).
+    if (e.owner < OWNER_NATURE && !e.holdPosition
+        && !(e.type == E_TREBUCHET && e.packed == 0)
+        && (g.tick + e.id) % 3 == 0) {
+        bool mustYield = false;
+        for (auto& o : g.entities) {
+            if (!o.alive || o.id == e.id || o.x != e.x || o.y != e.y) continue;
+            if (!isUnit(o.type) || o.state == S_GARRISONED) continue;
+            if (isNaval(o.type) != isNaval(e.type)) continue;
+            if (o.state == S_IDLE && o.id < e.id) { mustYield = true; break; }
+        }
+        if (mustYield) {
+            static const int dx8s[] = {1,-1,0,0,1,1,-1,-1};
+            static const int dy8s[] = {0,0,1,-1,1,-1,1,-1};
+            bool nav = isNaval(e.type);
+            for (int i = 0; i < 8; i++) {
+                int nx = e.x + dx8s[i], ny = e.y + dy8s[i];
+                if (!inBounds(nx, ny)) continue;
+                bool ok = nav ? isPassableWater(nx, ny) : isPassable(nx, ny);
+                if (!ok || !canStep(e.x, e.y, nx, ny, nav) || entityAt(nx, ny)) continue;
+                e.state = S_MOVING; e.targetX = nx; e.targetY = ny;
+                e.path.clear(); e.path.push_back({nx, ny}); e.pathIdx = 0;
+                break;
+            }
+            if (e.state == S_MOVING) return;
+        }
+    }
+    // Plunder: an idle land unit standing on or beside scattered loot
+    // scoops a load and hauls it to its own nearest depot. Raiders ride
+    // home laden; kill the carrier and the loot drops again.
+    if (e.owner < OWNER_NATURE && !isNaval(e.type) && e.carrying == 0
+        && e.type != E_TREBUCHET && (g.tick + e.id) % 5 == 0) {
+        static const int d5x[] = {0,1,-1,0,0}, d5y[] = {0,0,0,1,-1};
+        for (int i = 0; i < 5; i++) {
+            int lx = e.x + d5x[i], ly = e.y + d5y[i];
+            if (!inBounds(lx, ly)) continue;
+            Tile& lt = g.map[ly][lx];
+            int take = 0;
+            if      (lt.lootGold > 0) { take = std::min(CARRY_MAX, lt.lootGold); lt.lootGold -= take; e.gatherType = 0; }
+            else if (lt.lootWood > 0) { take = std::min(CARRY_MAX, lt.lootWood); lt.lootWood -= take; e.gatherType = 1; }
+            else if (lt.lootFood > 0) { take = std::min(CARRY_MAX, lt.lootFood); lt.lootFood -= take; e.gatherType = 3; e.foodKind = F_GRAIN; }
+            if (take == 0) continue;
+            e.carrying = take;
+            e.rallyX = -1; e.rallyY = -1;   // no auto-resume after dropoff
+            Entity* dep = findDepot(e);
+            if (dep) {
+                e.state = S_RETURNING; e.targetId = dep->id;
+                e.targetX = dep->x; e.targetY = dep->y;
+                e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
+                notify(e.owner, "Plunder! Hauling stolen stores home.");
+            }
+            break;
+        }
+        if (e.state != S_IDLE) return;
+    }
+    // Village life: on dark evenings idle peasants drift toward the
+    // tavern's light. Pure flavour — they're doing nothing anyway.
+    if (e.type == E_PEASANT && isNight() && (g.tick + e.id) % 60 == 0) {
+        for (auto& t : g.entities) {
+            if (!t.alive || t.owner != e.owner || t.type != E_TAVERN || t.underConstruction) continue;
+            int d = dist(e.x, e.y, t.x, t.y);
+            if (d > 3 && d <= 24) { orderMove(e, t.x, t.y); break; }
+        }
+        if (e.state != S_IDLE) return;
+    }
+    // Monks mend: an idle monk heals the most-wounded adjacent friendly
+    // unit 1 hp every 8 ticks. Focus the monk to stop the mending.
+    if (e.type == E_MONK && e.owner < OWNER_NATURE && (g.tick + e.id) % 8 == 0) {
+        Entity* worst = nullptr;
+        for (auto& o : g.entities) {
+            if (!o.alive || o.owner != e.owner || o.id == e.id) continue;
+            if (!isUnit(o.type) || o.state == S_GARRISONED) continue;
+            if (o.hp >= o.maxHp || dist(e.x, e.y, o.x, o.y) > 1) continue;
+            if (!worst || o.hp * worst->maxHp < worst->hp * o.maxHp) worst = &o;
+        }
+        if (worst) worst->hp = std::min(worst->maxHp, worst->hp + 1);
+    }
+    // Archers kite: back away when an enemy closes to melee range.
+    if (e.type == E_ARCHER && e.owner < OWNER_NATURE) {
+        Entity* en = findNearestEnemy(e, 1);
+        if (en) {
+            int dx = e.x - en->x, dy = e.y - en->y;
+            int fleeX = std::max(0, std::min(MAP_W-1, e.x + (dx >= 0 ? 1 : -1) * 4));
+            int fleeY = std::max(0, std::min(MAP_H-1, e.y + (dy >= 0 ? 1 : -1) * 4));
+            if (isPassable(fleeX, fleeY)) {
+                e.state = S_MOVING; e.attackMove = 0;
+                e.path = findPathFor(e, fleeX, fleeY); e.pathIdx = 0;
+                e.targetX = fleeX; e.targetY = fleeY;
+                return;
+            }
+        }
+    }
+    // Military auto-engages anything visible within fog radius — units now
+    // close in on threats they can see rather than waiting to be poked.
+    // Packed trebuchets are travelling, not fighting.
+    if (!e.holdPosition && !e.retreating && e.type != E_PEASANT && e.type != E_FISHING_BOAT
+        && e.type != E_TRANSPORT && e.type != E_RAM && STATS[e.type].atk > 0
+        && !(e.type == E_TREBUCHET && e.packed == 1)
+        && e.owner != OWNER_NATURE) {
+        // Melee units engage at 5 tiles; ranged at full fog radius — prevents
+        // instant magnetic battles where everyone charges across the map.
+        int aggroRange = isRanged(e.type) ? std::max(FOG_RADIUS, unitRange(e)+1) : 5;
+        Entity* en = findNearestEnemy(e, aggroRange);
+        if (en) orderAttack(e, en->id);
+    }
+    // Boats auto-fish when idle — find a fish shoal, gather, return to dock.
+    if (e.type == E_FISHING_BOAT && (g.tick + e.id) % 12 == 0) {
+        // If carrying fish but no dock when we landed here, retry now (player may have rebuilt).
+        if (e.carrying > 0) {
+            Entity* dep = findDepot(e);
+            if (dep) {
+                e.state = S_RETURNING; e.targetId = dep->id;
+                e.targetX = dep->x; e.targetY = dep->y;
+                e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
+                return;
+            }
+        }
+        findNearbyResource(e);
+    }
+}
+
+// Moving: follow the path; attack-move engages en route.
+static void tickMoving(Entity& e) {
+    // Attack-move: engage anything in range while marching toward the destination.
+    if (e.attackMove && STATS[e.type].atk > 0) {
+        Entity* en = findNearestEnemy(e, unitRange(e)+1);
+        if (en) { orderAttack(e, en->id); return; }
+    }
+    moveAlongPath(e);
+    if (e.path.empty() || e.pathIdx >= (int)e.path.size()) {
+        e.state = S_IDLE; e.attackMove = 0;
+    }
+}
+
+// Routing: flee until the rout expires or the unit is cornered.
+static void tickRouting(Entity& e) {
+    if (e.routTicks > 0) e.routTicks--;
+    // Cornered while broken: an adjacent enemy footman can take him captive.
+    bool cornered = false;
+    for (auto& o : g.entities) {
+        if (!o.alive || o.owner == e.owner || o.owner >= OWNER_NATURE) continue;
+        if (!isUnit(o.type) || isRanged(o.type) || o.prisoner) continue;
+        if (dist(e.x,e.y,o.x,o.y) <= 1) { cornered = true; break; }
+    }
+    if (cornered) {
+        if (++e.captureTicks >= 40) { capture(e); return; }
+    } else if (e.captureTicks > 0) e.captureTicks--;
+    // Rally on reaching safety or once the panic passes.
+    Entity* haven = findSafeHaven(e);
+    bool safe = haven && dist(e.x,e.y,haven->x,haven->y) <= 3;
+    if (e.routTicks == 0 || safe) {
+        e.state = S_IDLE; e.morale = std::max(e.morale, 40);
+        e.captureTicks = 0; e.path.clear(); e.pathIdx = 0;
+        return;
+    }
+    if (e.path.empty() || e.pathIdx >= (int)e.path.size()) {
+        if (haven) { e.path = findPathFor(e, haven->x, haven->y); e.pathIdx = 0; }
+    }
+    moveAlongPath(e);   // routers get +1 speed inside moveAlongPath
+}
+
+// Attacking: close on the target and strike (melee, ranged, siege, sapper).
+static void tickAttacking(Entity& e) {
+    Entity* t = findEntity(e.targetId);
+    if (!t || !t->alive) { e.state = S_IDLE; return; }
+    // Target ducked into a building — they're untouchable, go idle. Without
+    // this the attacker keeps swinging at the garrisoned position and the
+    // target dies inside the safe building.
+    if (t->state == S_GARRISONED) { e.state = S_IDLE; e.targetId = -1; return; }
+    int d = dist(e.x, e.y, t->x, t->y);
+    // Sapper at the wall: light the fuse. 120 Crush to the building, a
+    // 30-damage blast to anything adjacent (friend or foe), sapper dies.
+    if (e.type == E_SAPPER && d <= 1) {
+        t->hp -= shieldBuilding(*t, 120);
+        int blastX = e.x, blastY = e.y;
+        for (auto& o : g.entities) {
+            if (!o.alive || o.id == e.id || o.id == t->id) continue;
+            auto& os = STATS[o.type];
+            int ox = std::max(o.x, std::min(blastX, o.x + os.sizeW - 1));
+            int oy = std::max(o.y, std::min(blastY, o.y + os.sizeH - 1));
+            if (std::abs(ox - blastX) <= 1 && std::abs(oy - blastY) <= 1) {
+                o.hp -= shieldBuilding(o, damageVs(E_SAPPER, o.type, 30, o.owner));
+                o.alertTicks = 12;
+                if (o.hp <= 0) killEntity(o);
+            }
+        }
+        notifyThrottled(t->owner, "A sapper charge rocks your walls!", 200);
+        killEntity(e);
+        if (t->hp <= 0 && t->alive) killEntity(*t);
+        return;
+    }
+    // Catapults need standoff — too close to arm the sling properly.
+    if (e.type == E_CATAPULT && d < 2) { e.state = S_IDLE; return; }
+    if (d <= unitRange(e)) {
+        if (e.atkCd <= 0) {
+            int rawDmg = unitAtk(e);
+            int dmg = damageVs(e.type, t->type, rawDmg, t->owner);
+            // High ground: ranged fire strikes harder downhill (+50%) and
+            // loses force shooting up a cliff face (-25%). Melee unaffected.
+            if (isRanged(e.type)) {
+                int de = g.map[e.y][e.x].elev - g.map[t->y][t->x].elev;
+                if      (de > 0) dmg = dmg * 3 / 2;
+                else if (de < 0) dmg = std::max(1, dmg * 3 / 4);
+            }
+            // Cavalry charge: several unbroken strides into the foe land a
+            // crushing first blow — but a braced spearman eats the charge,
+            // and buildings don't flinch.
+            bool charged = false;
+            if ((e.type==E_KNIGHT || e.type==E_HUSSAR) && e.chargeSteps >= 4
+                    && t->type != E_SPEARMAN && !isBuilding(t->type)) {
+                dmg *= 2; charged = true;
+            }
+            // Winded attackers hit softer (stamina also bites in unitAtk).
+            dmg = shieldBuilding(*t, dmg);
+            t->hp -= dmg;
+            e.atkCd = STATS[e.type].atkSpeed * COMBAT_PACE / 100;
+            e.chargeSteps = 0;   // the charge (if any) is spent on this blow
+            if (hasMorale(e.type)) e.stamina = std::max(0, e.stamina - 2);
+            e.alertTicks = 12; t->alertTicks = 12;
+            // A wound shakes resolve; a charge shakes it harder.
+            if (hasMorale(t->type)) {
+                int md = 2 + dmg * 15 / std::max(1, t->maxHp);
+                if (charged) md += 10;
+                t->morale = std::max(0, t->morale - md);
+            }
+            // Charge knockback + stun: shove the target back a free tile.
+            if (charged) {
+                t->atkCd = std::max(t->atkCd, STATS[t->type].atkSpeed * COMBAT_PACE / 100);
+                int kx = t->x + ((t->x>e.x)-(t->x<e.x));
+                int ky = t->y + ((t->y>e.y)-(t->y<e.y));
+                if (inBounds(kx,ky) && isPassable(kx,ky) && !entityAt(kx,ky)
+                        && canStep(t->x,t->y,kx,ky,false)) {
+                    t->x = kx; t->y = ky; t->path.clear(); t->pathIdx = 0;
                 }
-                // Resource depots send their builder straight to work the
-                // resource they were raised to serve (if any is in the vicinity).
-                int harvestType = (e.type==E_LUMBER_CAMP) ? 1
-                                : (e.type==E_MINING_CAMP) ? 0
-                                : (e.type==E_MILL)        ? 3 : -1;
+            }
+            if (t->type != E_NONE) notifyThrottled(t->owner, "Your people are under attack!", 200);
+            if (isRanged(e.type)) {
+                // Siege engines hurl boulders; everything else looses bolts/arrows.
+                char pc = (e.type==E_CATAPULT) ? 'o'
+                        : (e.type==E_TREBUCHET) ? 'O' : '-';
+                int pcol = (e.type==E_CATAPULT || e.type==E_TREBUCHET)
+                         ? CP_PROJ_BOULDER : CP_PROJ_ARROW;
+                spawnProjectile(e.x, e.y, t->x, t->y, pc, pcol);
+            }
+            // Siege shot carries burning pitch: a hit on a building may
+            // set it alight (wet weather damps it, drought and gales feed it).
+            if ((e.type == E_CATAPULT || e.type == E_TREBUCHET) && t->alive && isBuilding(t->type))
+                igniteBuilding(*t, 4);
+            // Catapult splash: 1-tile radius around impact centre, ~1/3 of the
+            // raw damage to anyone but the prime target (per-victim building
+            // modifier still applies). Friendly fire is on.
+            if (e.type == E_CATAPULT) {
+                auto& ts = STATS[t->type];
+                int tcx = t->x + ts.sizeW/2, tcy = t->y + ts.sizeH/2;
+                int primeId = t->id, splashRaw = rawDmg / 3;
                 for (auto& o : g.entities) {
-                    if (!o.alive || o.state!=S_BUILDING || o.targetId!=e.id) continue;
-                    // For farms: keep tending — S_BUILDING handler routes to its farm branch.
-                    if (e.type == E_FARM) continue;
-                    if (harvestType >= 0 && autoHarvestNear(o, e.x, e.y, harvestType, 12)) continue;
-                    // For other structures: cast around for the nearest in-progress build
-                    // (any owner==o.owner site under construction) and continue helping.
-                    Entity* next = nullptr; int bestD = 99999;
-                    for (auto& b : g.entities) {
-                        if (!b.alive || b.owner != o.owner || !b.underConstruction || !isBuilding(b.type)) continue;
-                        if (b.id == e.id) continue;
-                        int d = mdist(o.x, o.y, b.x, b.y);
-                        if (d < bestD) { bestD = d; next = &b; }
+                    if (!o.alive || o.id == primeId) continue;
+                    auto& os = STATS[o.type];
+                    int ox = std::max(o.x, std::min(tcx, o.x + os.sizeW - 1));
+                    int oy = std::max(o.y, std::min(tcy, o.y + os.sizeH - 1));
+                    if (std::abs(ox - tcx) <= 1 && std::abs(oy - tcy) <= 1) {
+                        int splashDmg = shieldBuilding(o, damageVs(E_CATAPULT, o.type, splashRaw, o.owner));
+                        o.hp -= splashDmg; o.alertTicks = 12;
+                        if (o.hp <= 0) killEntity(o);
                     }
-                    if (next) orderHelp(o, next->id);
-                    else o.state = S_IDLE;
                 }
+            }
+            if (t->hp <= 0) {
+                bool hunted = (t->owner == OWNER_NATURE && e.owner < OWNER_NATURE);
+                if (hunted && e.type == E_PEASANT && e.carrying == 0) {
+                    // Peasant hunter hauls the carcass back to a Mill/TC/Castle.
+                    int food = (t->type==E_SHEEP)?80:(t->type==E_DEER)?120:(t->type==E_BOAR)?100:30;
+                    e.carrying = food; e.gatherType = 3; e.foodKind = F_MEAT;
+                    e.rallyX = -1; e.rallyY = -1; // sentinel: don't auto-resume after dropoff
+                    Entity* dep = findDepot(e);
+                    if (dep) {
+                        e.state = S_RETURNING;
+                        e.targetId = dep->id; e.targetX = dep->x; e.targetY = dep->y;
+                        e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
+                        notify(e.owner, std::string("Hunted! Hauling ") + std::to_string(food) + " food.");
+                    } else {
+                        e.carrying = 0; e.state = S_IDLE;
+                        notify(e.owner, "Killed game but no Mill/TC nearby — meat wasted.");
+                    }
+                } else {
+                    // Non-peasant kills (e.g. militia defending base) waste the carcass.
+                    e.state = S_IDLE;
+                }
+                // Felling an enemy soldier bloods the attacker — 3 kills
+                // make a militia a veteran banner (hasMorale / unitAtk).
+                if (isUnit(t->type) && t->owner < OWNER_NATURE && hasMorale(t->type)
+                        && e.owner < OWNER_NATURE)
+                    e.kills++;
+                killEntity(*t);
+            }
+        } else e.atkCd--;
+    } else {
+        // A deployed trebuchet is anchored — it cannot walk after a target
+        // that left its throw. Stand down; pack (D) to reposition.
+        if (e.type == E_TREBUCHET) {
+            e.state = S_IDLE; e.targetId = -1;
+            notify(e.owner, "Target out of range — pack the trebuchet (D) to move.");
+            return;
+        }
+        // Re-path if our path is exhausted OR target wandered away from its end.
+        bool stale = e.path.empty() || e.pathIdx >= (int)e.path.size();
+        if (!stale) {
+            auto end = e.path.back();
+            if (dist(end.first, end.second, t->x, t->y) > 2) stale = true;
+        }
+        if (stale) {
+            e.path = findPathFor(e, t->x, t->y); e.pathIdx = 0;
+            // Target truly unreachable — drop back to idle so we don't spin
+            // re-pathing every tick. Auto-aggro will pick another fight.
+            if (e.path.empty()) { e.state = S_IDLE; e.targetId = -1; return; }
+        }
+        moveAlongPath(e);
+    }
+}
+
+// Gathering: walk to the resource tile and harvest a load.
+static void tickGathering(Entity& e) {
+    int d = dist(e.x, e.y, e.targetX, e.targetY);
+    if (d <= 1) {
+        Tile& tile = g.map[e.targetY][e.targetX];
+        bool isW     = (tile.terrain==T_FOREST||tile.terrain==T_PINE||tile.terrain==T_PALM||tile.terrain==T_DEAD_TREE);
+        bool isBerry = (tile.terrain == T_BERRY);
+        bool isFishT = (tile.terrain == T_FISH);
+        if ((tile.terrain==T_GOLD||isW||isBerry||isFishT) && tile.resources > 0) {
+            e.gatherCd++;
+            if (e.gatherCd >= GATHER_TICKS) {
+                e.gatherCd = 0;
+                int rate = GATHER_RATE;
+                if (e.owner < MAX_PLAYERS) {
+                    int civ = g.players[e.owner].civ;
+                    if (civ == CIV_HILLFOLK   && tile.terrain == T_GOLD) rate = rate * 5 / 4;
+                    if (civ == CIV_FENLANDERS && isFishT)                rate = rate * 5 / 4;
+                }
+                int amt = std::min(rate, tile.resources);
+                tile.resources -= amt; e.carrying += amt;
+                if (tile.resources <= 0)
+                    tile.terrain = isFishT ? T_WATER : isBerry ? T_GRASS : T_DIRT;
+                if (e.carrying >= CARRY_MAX || tile.resources <= 0) {
+                    Entity* dep = findDepot(e);
+                    if (dep) {
+                        e.state = S_RETURNING; e.targetId = dep->id;
+                        e.targetX = dep->x; e.targetY = dep->y;
+                        e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
+                    } else e.state = S_IDLE;
+                }
+            }
+        } else {
+            // Tile depleted (beaten to it) — seek another nearby node
+            if (!findNearbyResource(e)) e.state = S_IDLE;
+        }
+    } else {
+        moveAlongPath(e);
+        if (e.path.empty() && dist(e.x,e.y,e.targetX,e.targetY) > 1) {
+            e.path = findPathFor(e, e.targetX, e.targetY); e.pathIdx = 0;
+            if (e.path.empty()) e.state = S_IDLE;
+        }
+    }
+}
+
+// Raiding: march on an enemy stockyard and steal from it.
+static void tickRaiding(Entity& e) {
+    Entity* yard = findEntity(e.targetId);
+    if (!yard || !yard->alive || yard->owner == e.owner || yard->underConstruction) {
+        e.state = S_IDLE; return;
+    }
+    int edible = 0;
+    for (int k = 0; k < F_COUNT; k++) if (k != F_ALE) edible += yard->storeFood[k];
+    if (yard->storeGold + yard->storeWood + edible <= 0) { e.state = S_IDLE; return; }
+    int d = dist(e.x, e.y, yard->x, yard->y);
+    if (getenv("REALM_AI_DEBUG") && (g.tick % 50 == 0))
+        fprintf(stderr, "[raid] unit %d at (%d,%d) yard (%d,%d) d=%d\n", e.id, e.x, e.y, yard->x, yard->y, d);
+    if (d <= STATS[yard->type].sizeW) {
+        // At the piles: grab the tallest one and leg it. The victim's
+        // realm totals shrink NOW — the goods only join the raider's
+        // treasury if the courier run home survives (see S_RETURNING;
+        // a dead raider scatters it as loot like any other courier).
+        Player& victim = g.players[yard->owner];
+        const int RAID_CARRY = 30;
+        int kind = 0, amt = yard->storeGold;              // 0 gold, 1 wood, 2 food
+        if (yard->storeWood > amt) { kind = 1; amt = yard->storeWood; }
+        if (edible          > amt) { kind = 2; amt = edible; }
+        int take = std::min(RAID_CARRY, amt);
+        if (kind == 0)      { yard->storeGold -= take; victim.gold -= std::min(take, victim.gold); e.gatherType = 0; }
+        else if (kind == 1) { yard->storeWood -= take; victim.wood -= std::min(take, victim.wood); e.gatherType = 1; }
+        else {
+            int left = take;
+            for (int k = 0; k < F_COUNT && left > 0; k++) {
+                if (k == F_ALE) continue;
+                int c = std::min(left, yard->storeFood[k]);
+                yard->storeFood[k] -= c; left -= c;
+            }
+            victim.food -= std::min(take, victim.food);
+            e.gatherType = 3; e.foodKind = F_GRAIN;
+        }
+        e.carrying = take;
+        if (e.owner <= MAX_PLAYERS) g.statRaids[e.owner]++;
+        e.rallyX = -1; e.rallyY = -1;                     // no auto-resume after dropoff
+        e.state = S_RETURNING; e.targetId = -1;           // S_RETURNING finds our depot
+        notifyThrottled(yard->owner, "Raiders are plundering your Stockyard!", 100);
+        notify(e.owner, std::string("Plundered ") + std::to_string(take)
+               + (kind==0 ? " gold" : kind==1 ? " wood" : " food") + " — run for home!");
+    } else {
+        moveAlongPath(e);
+        if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
+            e.path = findPathFor(e, yard->x, yard->y); e.pathIdx = 0;
+            if (e.path.empty()) e.state = S_IDLE;
+        }
+    }
+}
+
+// Returning: carry the load (or wagon cargo) to the nearest depot.
+static void tickReturning(Entity& e) {
+    // Wagon haul: load at a depot when empty, unload when laden. Cargo
+    // leaves the realm's totals while on the road — a killed wagon
+    // scatters it as loot (see killEntity), an ambushed supply line.
+    if (e.type == E_WAGON) {
+        Entity* dep = findEntity(e.targetId);
+        if (!dep || !dep->alive || dep->underConstruction || !isBuilding(dep->type)
+            || dep->owner != e.owner) { e.state = S_IDLE; return; }
+        int d = dist(e.x, e.y, dep->x, dep->y);
+        if (d <= STATS[dep->type].sizeW + 1) {
+            Player& p = g.players[e.owner];
+            if (e.carrying == 0) {
+                // Load the largest pile at this depot (ale travels too).
+                int bestAmt = dep->storeGold, bestKind = -2;     // -2 gold, -1 wood, >=0 food kind
+                if (dep->storeWood > bestAmt) { bestAmt = dep->storeWood; bestKind = -1; }
+                for (int k = 0; k < F_COUNT; k++)
+                    if (dep->storeFood[k] > bestAmt) { bestAmt = dep->storeFood[k]; bestKind = k; }
+                int take = std::min(bestAmt, WAGON_CAP);
+                if (take > 0) {
+                    if (bestKind == -2)      { dep->storeGold -= take; p.gold -= std::min(take, p.gold); e.gatherType = 0; }
+                    else if (bestKind == -1) { dep->storeWood -= take; p.wood -= std::min(take, p.wood); e.gatherType = 1; }
+                    else {
+                        dep->storeFood[bestKind] -= take;
+                        if (bestKind != F_ALE) p.food -= std::min(take, p.food);
+                        e.gatherType = 3; e.foodKind = bestKind;
+                    }
+                    e.carrying = take;
+                    notify(e.owner, "Wagon loaded — right-click another depot to deliver.");
+                } else notify(e.owner, "Nothing stored here to load.");
+            } else {
+                if      (e.gatherType == 0) { p.gold += e.carrying; dep->storeGold += e.carrying; }
+                else if (e.gatherType == 1) { p.wood += e.carrying; dep->storeWood += e.carrying; }
+                else                        addFood(e.owner, e.foodKind, e.carrying, dep);
+                e.carrying = 0;
+                notify(e.owner, "Wagon unloaded.");
+            }
+            e.state = S_IDLE;
+        } else {
+            moveAlongPath(e);
+            if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
+                e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
             }
         }
         return;
     }
+    Entity* dep = findEntity(e.targetId);
+    if (!dep || !dep->alive) {
+        dep = findDepot(e);
+        if (!dep) { e.state = S_IDLE; return; }
+        e.targetId = dep->id; e.targetX = dep->x; e.targetY = dep->y;
+        e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
+    }
+    int d = dist(e.x, e.y, dep->x, dep->y);
+    if (d <= STATS[dep->type].sizeW + 1) {
+        if      (e.gatherType == 0) { g.players[e.owner].gold += e.carrying; dep->storeGold += e.carrying; }
+        else if (e.gatherType == 1) { g.players[e.owner].wood += e.carrying; dep->storeWood += e.carrying; }
+        else if (e.gatherType == 3) addFood(e.owner, e.foodKind, e.carrying, dep); // farm/berry/hunt
+        else                        addFood(e.owner, F_FISH, e.carrying, dep);
+        e.carrying = 0;
+        // Farm courier: rallyX/Y stores the farm we came from — go back
+        // and resume tending. The field is walkable, so entityAt() on the
+        // rally tile can return whatever unit happens to stand there and
+        // the courier would abandon its farm — find it by footprint.
+        if (e.gatherType == 3 && inBounds(e.rallyX, e.rallyY)) {
+            Entity* home = nullptr;
+            for (auto& f : g.entities) {
+                if (f.alive && f.type == E_FARM && f.owner == e.owner
+                    && !f.underConstruction
+                    && e.rallyX >= f.x && e.rallyX < f.x + STATS[E_FARM].sizeW
+                    && e.rallyY >= f.y && e.rallyY < f.y + STATS[E_FARM].sizeH) {
+                    home = &f; break;
+                }
+            }
+            if (home) {
+                e.state = S_BUILDING; e.targetId = home->id;
+                e.targetX = home->x; e.targetY = home->y;
+                e.path = findPathFor(e, home->x, home->y); e.pathIdx = 0;
+                return;
+            }
+        }
+        // Hunters use rallyX = -1 sentinel — no auto-resume after dropoff.
+        if (!inBounds(e.rallyX, e.rallyY)) { e.state = S_IDLE; return; }
+        Tile& rt = g.map[e.rallyY][e.rallyX];
+        bool isW = (rt.terrain==T_FOREST||rt.terrain==T_PINE||rt.terrain==T_PALM||rt.terrain==T_DEAD_TREE);
+        bool isBerry = (rt.terrain == T_BERRY);
+        bool isFishT = (rt.terrain == T_FISH);
+        if ((rt.terrain==T_GOLD||isW||isBerry||isFishT) && rt.resources > 0) {
+            e.state = S_GATHERING; e.targetX = e.rallyX; e.targetY = e.rallyY;
+            e.path = findPathFor(e, e.rallyX, e.rallyY); e.pathIdx = 0;
+        } else {
+            // Rally point depleted — seek another nearby node of the same type
+            if (!findNearbyResource(e)) e.state = S_IDLE;
+        }
+    } else {
+        moveAlongPath(e);
+        if (e.path.empty() && dist(e.x,e.y,dep->x,dep->y) > STATS[dep->type].sizeW+1) {
+            e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
+        }
+    }
+}
+
+// Entering: walk to a building/transport and garrison (or claim) it.
+static void tickEntering(Entity& e) {
+    Entity* bld = findEntity(e.targetId);
+    // Claimable neutrals (ruins, watermills, posts, shrines) accept anyone
+    // while neutral or already theirs. Everything else is own-only.
+    bool ruinOk = bld && isClaimable(bld->type)
+               && (bld->owner == OWNER_NATURE || bld->owner == e.owner);
+    if (!bld || !bld->alive || bld->underConstruction || !canGarrisonIn(bld->type)
+        || (bld->owner != e.owner && !ruinOk)) {
+        e.state = S_IDLE; return;
+    }
+    int bw = STATS[bld->type].sizeW, bh = STATS[bld->type].sizeH;
+    int bx2 = bld->x + bw - 1, by2 = bld->y + bh - 1;
+    int cx = std::max(bld->x, std::min(e.x, bx2));
+    int cy = std::max(bld->y, std::min(e.y, by2));
+    if (dist(e.x, e.y, cx, cy) <= 1) {
+        if ((int)bld->garrison.size() < garrisonCap(bld->type)) {
+            bld->garrison.push_back(e.id);
+            e.state = S_GARRISONED;
+            e.x = bld->x; e.y = bld->y;
+            e.path.clear(); e.pathIdx = 0; e.stuckTicks = 0;
+            notify(e.owner, std::string("Garrisoned in ") + STATS[bld->type].name);
+            // First unit into a neutral claimable claims it; it reverts
+            // when the last one leaves.
+            if (isClaimable(bld->type) && bld->owner != e.owner) {
+                bld->owner = e.owner;
+                notify(e.owner, std::string(STATS[bld->type].name) + " claimed — your banner flies here.");
+            }
+        } else {
+            notify(e.owner, std::string(STATS[bld->type].name) + " is full");
+            e.state = S_IDLE;
+        }
+    } else {
+        moveAlongPath(e);
+        if (e.path.empty()) {
+            int bestAX = bld->x-1, bestAY = bld->y, bestAD = 99999;
+            for (int dy = -1; dy <= bh; dy++) for (int dx = -1; dx <= bw; dx++) {
+                if (dx>=0 && dx<bw && dy>=0 && dy<bh) continue;
+                int nx = bld->x+dx, ny = bld->y+dy;
+                if (inBounds(nx,ny) && isPassable(nx,ny)) {
+                    int d2 = mdist(e.x, e.y, nx, ny);
+                    if (d2 < bestAD) { bestAD = d2; bestAX = nx; bestAY = ny; }
+                }
+            }
+            e.path = findPathFor(e, bestAX, bestAY); e.pathIdx = 0;
+            if (e.path.empty()) e.state = S_IDLE;
+        }
+    }
+}
+
+// Building: a peasant raising or tending a site.
+static void tickBuilder(Entity& e) {
+    Entity* bld = findEntity(e.targetId);
+    if (!bld || !bld->alive) { e.state = S_IDLE; return; }
+    // Tending a completed farm — work from INSIDE the square, ferrying
+    // ripe harvest to a depot. Fields are walkable crops now.
+    if (!bld->underConstruction && bld->type == E_FARM) {
+        int d = distToBuilding(e.x, e.y, *bld);
+        // Haul when there's a full peasant-load waiting — leaving at every
+        // 3-grain dribble kept the tender on the road (an untended field
+        // stops growing), which read as "the farm barely produces". A
+        // spent late-autumn field yields nothing more, so any leftover is
+        // worth banking before winter kills the wheat.
+        bool fieldSpent = (getSeason() == AUTUMN && getSeasonProgress() >= 0.6f);
+        int loadWorth = fieldSpent ? 1 : std::min(CARRY_MAX, FARM_CAP);
+        if (d <= 1 && bld->carrying >= loadWorth && e.carrying == 0) {
+            int take = std::min(bld->carrying, CARRY_MAX);
+            e.carrying = take; bld->carrying -= take;
+            e.gatherType = 3; e.foodKind = F_GRAIN; // wheat harvest
+            e.rallyX = bld->x; e.rallyY = bld->y; // return-to point: this farm
+            Entity* dep = findDepot(e);
+            if (dep) {
+                e.state = S_RETURNING;
+                e.targetId = dep->id; e.targetX = dep->x; e.targetY = dep->y;
+                e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
+            } else {
+                // No depot available — drop the harvest back on the farm and keep tending
+                bld->carrying += take; e.carrying = 0;
+            }
+            return;
+        }
+        if (d > 0) {
+            // Not in the field yet — walk into it.
+            moveAlongPath(e);
+            if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
+                e.path = findPathFor(e, bld->x, bld->y); e.pathIdx = 0;
+            }
+        } else if (!e.path.empty()) {
+            // Arrived inside the square with approach path left over.
+            // Nothing consumes it once d == 0, and the hoe-drift below is
+            // gated on an empty path — the stale tail froze tenders into
+            // statues on their entry furrow. Drop it.
+            e.path.clear(); e.pathIdx = 0;
+        } else if ((g.tick + e.id * 13) % 45 == 0) {
+            // In the field: drift to another furrow now and then — a
+            // tender hoeing their way around the square, not a statue.
+            auto& fs = STATS[E_FARM];
+            int cx[3], cy[3], cn = 0;
+            for (int dy2 = 0; dy2 < fs.sizeH; dy2++) for (int dx2 = 0; dx2 < fs.sizeW; dx2++) {
+                int nx = bld->x+dx2, ny = bld->y+dy2;
+                if ((nx == e.x && ny == e.y) || !inBounds(nx,ny)) continue;
+                if (!isPassable(nx,ny) || !canStep(e.x, e.y, nx, ny, false)) continue;
+                if (cn < 3) { cx[cn] = nx; cy[cn] = ny; cn++; }
+            }
+            if (cn > 0) {
+                int k = simRand() % cn;
+                e.x = cx[k]; e.y = cy[k];   // one hoe-step; all field tiles adjoin
+            }
+        }
+        return;
+    }
+    if (!bld->underConstruction) {
+        // The building just finished: send the builder straight to work if
+        // it raised a resource depot near a matching resource — lumber camp
+        // → wood, mining camp → gold, mill → nearby berries.
+        int bt = bld->type, ox = bld->x, oy = bld->y;
+        bool tasked = (bt==E_LUMBER_CAMP) ? autoHarvestNear(e, ox, oy, 1, 12)
+                    : (bt==E_MINING_CAMP) ? autoHarvestNear(e, ox, oy, 0, 12)
+                    : (bt==E_MILL)        ? autoHarvestNear(e, ox, oy, 3, 12)
+                    : false;
+        if (!tasked) e.state = S_IDLE;
+        return;
+    }
+    int bx2 = bld->x + STATS[bld->type].sizeW - 1, by2 = bld->y + STATS[bld->type].sizeH - 1;
+    int cx = std::max(bld->x, std::min(e.x, bx2));
+    int cy = std::max(bld->y, std::min(e.y, by2));
+    if (dist(e.x, e.y, cx, cy) > 1) {
+        moveAlongPath(e);
+        // Re-path at most every 10 ticks (staggered by id): an unreachable
+        // site used to trigger a full A* every tick per stuck builder —
+        // pure CPU burn that never went anywhere.
+        if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
+            // Re-scan for the nearest free adjacent tile
+            int bestAX = bld->x-1, bestAY = bld->y, bestAD = 99999;
+            int bw = STATS[bld->type].sizeW, bh = STATS[bld->type].sizeH;
+            for (int dy = -1; dy <= bh; dy++) for (int dx = -1; dx <= bw; dx++) {
+                if (dx>=0&&dx<bw&&dy>=0&&dy<bh) continue;
+                int nx = bld->x+dx, ny = bld->y+dy;
+                if (inBounds(nx,ny) && isPassable(nx,ny)) {
+                    int d2 = mdist(e.x,e.y,nx,ny);
+                    if (d2 < bestAD) { bestAD=d2; bestAX=nx; bestAY=ny; }
+                }
+            }
+            e.path = findPathFor(e, bestAX, bestAY); e.pathIdx = 0;
+        }
+    }
+}
+
+void tickEntity(Entity& e) {
+    if (!e.alive) return;
+    if (e.alertTicks > 0) e.alertTicks--;
+    if (e.aleTicks > 0) e.aleTicks--;
+    // Tavern feast cooldown (atkCd is unused on non-attacking buildings).
+    if (e.type == E_TAVERN && e.atkCd > 0) e.atkCd--;
+    // Prisoners are inert: they only shuffle along the march path tickPrisoners
+    // set for them (toward the captor's hold), and otherwise do nothing.
+    if (e.prisoner) {
+        if (e.state == S_MOVING) moveAlongPath(e);
+        return;
+    }
+    // --- Combat feel: morale, stamina, entrenchment (docs/combat-feel) ---
+    tickCombatFeel(e);
+    // Pop the next queued waypoint when the unit goes idle.
+    // Patrol mode rotates the waypoint to the back of the queue so the unit loops.
+    if (e.state == S_IDLE && !e.waypoints.empty() && isUnit(e.type) && !isNaval(e.type)
+            && e.holdPosition == 0 && e.retreating == 0) {
+        auto wp = e.waypoints.front();
+        e.waypoints.erase(e.waypoints.begin());
+        if (e.patrolMode) e.waypoints.push_back(wp);
+        // Command queue: a queued waypoint that lands on a resource is a
+        // GATHER order (e.g. "build here, then go mine that gold"); patrol
+        // waypoints always just move.
+        if (e.type == E_PEASANT && !e.patrolMode && isGatherTile(wp.first, wp.second))
+            orderGather(e, wp.first, wp.second);
+        else
+            orderMove(e, wp.first, wp.second);
+    }
+    tickProduction(e);
+    tickResearch(e);
+    if (e.underConstruction) { tickConstruction(e); return; }
     if (!isUnit(e.type)) return;
 
     // Trebuchet pack/unpack transition: tick the timer; while > 0 do nothing.
@@ -873,676 +1566,16 @@ void tickEntity(Entity& e) {
     if (e.retreating && e.hp * 100 >= e.maxHp * 30) e.retreating = 0;
 
     switch (e.state) {
-    case S_IDLE:
-        // Retreating unit re-paths toward safety if it ended up idle.
-        if (e.retreating) {
-            Entity* haven = findSafeHaven(e);
-            if (haven && dist(e.x, e.y, haven->x, haven->y) > 2) {
-                e.state = S_MOVING;
-                e.path = findPathFor(e, haven->x, haven->y); e.pathIdx = 0;
-                e.targetX = haven->x; e.targetY = haven->y;
-            } else { e.retreating = 0; } // arrived — stand down
-            break;
-        }
-        // Anti-bunching: idle units don't linger stacked on one tile. The
-        // lowest-id occupant keeps the spot; everyone else steps to a free
-        // neighbouring tile. Throttled and deterministic (pure sim state).
-        if (e.owner < OWNER_NATURE && !e.holdPosition
-            && !(e.type == E_TREBUCHET && e.packed == 0)
-            && (g.tick + e.id) % 3 == 0) {
-            bool mustYield = false;
-            for (auto& o : g.entities) {
-                if (!o.alive || o.id == e.id || o.x != e.x || o.y != e.y) continue;
-                if (!isUnit(o.type) || o.state == S_GARRISONED) continue;
-                if (isNaval(o.type) != isNaval(e.type)) continue;
-                if (o.state == S_IDLE && o.id < e.id) { mustYield = true; break; }
-            }
-            if (mustYield) {
-                static const int dx8s[] = {1,-1,0,0,1,1,-1,-1};
-                static const int dy8s[] = {0,0,1,-1,1,-1,1,-1};
-                bool nav = isNaval(e.type);
-                for (int i = 0; i < 8; i++) {
-                    int nx = e.x + dx8s[i], ny = e.y + dy8s[i];
-                    if (!inBounds(nx, ny)) continue;
-                    bool ok = nav ? isPassableWater(nx, ny) : isPassable(nx, ny);
-                    if (!ok || !canStep(e.x, e.y, nx, ny, nav) || entityAt(nx, ny)) continue;
-                    e.state = S_MOVING; e.targetX = nx; e.targetY = ny;
-                    e.path.clear(); e.path.push_back({nx, ny}); e.pathIdx = 0;
-                    break;
-                }
-                if (e.state == S_MOVING) break;
-            }
-        }
-        // Plunder: an idle land unit standing on or beside scattered loot
-        // scoops a load and hauls it to its own nearest depot. Raiders ride
-        // home laden; kill the carrier and the loot drops again.
-        if (e.owner < OWNER_NATURE && !isNaval(e.type) && e.carrying == 0
-            && e.type != E_TREBUCHET && (g.tick + e.id) % 5 == 0) {
-            static const int d5x[] = {0,1,-1,0,0}, d5y[] = {0,0,0,1,-1};
-            for (int i = 0; i < 5; i++) {
-                int lx = e.x + d5x[i], ly = e.y + d5y[i];
-                if (!inBounds(lx, ly)) continue;
-                Tile& lt = g.map[ly][lx];
-                int take = 0;
-                if      (lt.lootGold > 0) { take = std::min(CARRY_MAX, lt.lootGold); lt.lootGold -= take; e.gatherType = 0; }
-                else if (lt.lootWood > 0) { take = std::min(CARRY_MAX, lt.lootWood); lt.lootWood -= take; e.gatherType = 1; }
-                else if (lt.lootFood > 0) { take = std::min(CARRY_MAX, lt.lootFood); lt.lootFood -= take; e.gatherType = 3; e.foodKind = F_GRAIN; }
-                if (take == 0) continue;
-                e.carrying = take;
-                e.rallyX = -1; e.rallyY = -1;   // no auto-resume after dropoff
-                Entity* dep = findDepot(e);
-                if (dep) {
-                    e.state = S_RETURNING; e.targetId = dep->id;
-                    e.targetX = dep->x; e.targetY = dep->y;
-                    e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-                    notify(e.owner, "Plunder! Hauling stolen stores home.");
-                }
-                break;
-            }
-            if (e.state != S_IDLE) break;
-        }
-        // Village life: on dark evenings idle peasants drift toward the
-        // tavern's light. Pure flavour — they're doing nothing anyway.
-        if (e.type == E_PEASANT && isNight() && (g.tick + e.id) % 60 == 0) {
-            for (auto& t : g.entities) {
-                if (!t.alive || t.owner != e.owner || t.type != E_TAVERN || t.underConstruction) continue;
-                int d = dist(e.x, e.y, t.x, t.y);
-                if (d > 3 && d <= 24) { orderMove(e, t.x, t.y); break; }
-            }
-            if (e.state != S_IDLE) break;
-        }
-        // Monks mend: an idle monk heals the most-wounded adjacent friendly
-        // unit 1 hp every 8 ticks. Focus the monk to stop the mending.
-        if (e.type == E_MONK && e.owner < OWNER_NATURE && (g.tick + e.id) % 8 == 0) {
-            Entity* worst = nullptr;
-            for (auto& o : g.entities) {
-                if (!o.alive || o.owner != e.owner || o.id == e.id) continue;
-                if (!isUnit(o.type) || o.state == S_GARRISONED) continue;
-                if (o.hp >= o.maxHp || dist(e.x, e.y, o.x, o.y) > 1) continue;
-                if (!worst || o.hp * worst->maxHp < worst->hp * o.maxHp) worst = &o;
-            }
-            if (worst) worst->hp = std::min(worst->maxHp, worst->hp + 1);
-        }
-        // Archers kite: back away when an enemy closes to melee range.
-        if (e.type == E_ARCHER && e.owner < OWNER_NATURE) {
-            Entity* en = findNearestEnemy(e, 1);
-            if (en) {
-                int dx = e.x - en->x, dy = e.y - en->y;
-                int fleeX = std::max(0, std::min(MAP_W-1, e.x + (dx >= 0 ? 1 : -1) * 4));
-                int fleeY = std::max(0, std::min(MAP_H-1, e.y + (dy >= 0 ? 1 : -1) * 4));
-                if (isPassable(fleeX, fleeY)) {
-                    e.state = S_MOVING; e.attackMove = 0;
-                    e.path = findPathFor(e, fleeX, fleeY); e.pathIdx = 0;
-                    e.targetX = fleeX; e.targetY = fleeY;
-                    break;
-                }
-            }
-        }
-        // Military auto-engages anything visible within fog radius — units now
-        // close in on threats they can see rather than waiting to be poked.
-        // Packed trebuchets are travelling, not fighting.
-        if (!e.holdPosition && !e.retreating && e.type != E_PEASANT && e.type != E_FISHING_BOAT
-            && e.type != E_TRANSPORT && e.type != E_RAM && STATS[e.type].atk > 0
-            && !(e.type == E_TREBUCHET && e.packed == 1)
-            && e.owner != OWNER_NATURE) {
-            // Melee units engage at 5 tiles; ranged at full fog radius — prevents
-            // instant magnetic battles where everyone charges across the map.
-            int aggroRange = isRanged(e.type) ? std::max(FOG_RADIUS, unitRange(e)+1) : 5;
-            Entity* en = findNearestEnemy(e, aggroRange);
-            if (en) orderAttack(e, en->id);
-        }
-        // Boats auto-fish when idle — find a fish shoal, gather, return to dock.
-        if (e.type == E_FISHING_BOAT && (g.tick + e.id) % 12 == 0) {
-            // If carrying fish but no dock when we landed here, retry now (player may have rebuilt).
-            if (e.carrying > 0) {
-                Entity* dep = findDepot(e);
-                if (dep) {
-                    e.state = S_RETURNING; e.targetId = dep->id;
-                    e.targetX = dep->x; e.targetY = dep->y;
-                    e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-                    break;
-                }
-            }
-            findNearbyResource(e);
-        }
-        break;
-    case S_MOVING:
-        // Attack-move: engage anything in range while marching toward the destination.
-        if (e.attackMove && STATS[e.type].atk > 0) {
-            Entity* en = findNearestEnemy(e, unitRange(e)+1);
-            if (en) { orderAttack(e, en->id); break; }
-        }
-        moveAlongPath(e);
-        if (e.path.empty() || e.pathIdx >= (int)e.path.size()) {
-            e.state = S_IDLE; e.attackMove = 0;
-        }
-        break;
-    case S_ROUTING: {
-        if (e.routTicks > 0) e.routTicks--;
-        // Cornered while broken: an adjacent enemy footman can take him captive.
-        bool cornered = false;
-        for (auto& o : g.entities) {
-            if (!o.alive || o.owner == e.owner || o.owner >= OWNER_NATURE) continue;
-            if (!isUnit(o.type) || isRanged(o.type) || o.prisoner) continue;
-            if (dist(e.x,e.y,o.x,o.y) <= 1) { cornered = true; break; }
-        }
-        if (cornered) {
-            if (++e.captureTicks >= 40) { capture(e); break; }
-        } else if (e.captureTicks > 0) e.captureTicks--;
-        // Rally on reaching safety or once the panic passes.
-        Entity* haven = findSafeHaven(e);
-        bool safe = haven && dist(e.x,e.y,haven->x,haven->y) <= 3;
-        if (e.routTicks == 0 || safe) {
-            e.state = S_IDLE; e.morale = std::max(e.morale, 40);
-            e.captureTicks = 0; e.path.clear(); e.pathIdx = 0;
-            break;
-        }
-        if (e.path.empty() || e.pathIdx >= (int)e.path.size()) {
-            if (haven) { e.path = findPathFor(e, haven->x, haven->y); e.pathIdx = 0; }
-        }
-        moveAlongPath(e);   // routers get +1 speed inside moveAlongPath
-        break;
-    }
-    case S_ATTACKING: {
-        Entity* t = findEntity(e.targetId);
-        if (!t || !t->alive) { e.state = S_IDLE; break; }
-        // Target ducked into a building — they're untouchable, go idle. Without
-        // this the attacker keeps swinging at the garrisoned position and the
-        // target dies inside the safe building.
-        if (t->state == S_GARRISONED) { e.state = S_IDLE; e.targetId = -1; break; }
-        int d = dist(e.x, e.y, t->x, t->y);
-        // Sapper at the wall: light the fuse. 120 Crush to the building, a
-        // 30-damage blast to anything adjacent (friend or foe), sapper dies.
-        if (e.type == E_SAPPER && d <= 1) {
-            t->hp -= shieldBuilding(*t, 120);
-            int blastX = e.x, blastY = e.y;
-            for (auto& o : g.entities) {
-                if (!o.alive || o.id == e.id || o.id == t->id) continue;
-                auto& os = STATS[o.type];
-                int ox = std::max(o.x, std::min(blastX, o.x + os.sizeW - 1));
-                int oy = std::max(o.y, std::min(blastY, o.y + os.sizeH - 1));
-                if (std::abs(ox - blastX) <= 1 && std::abs(oy - blastY) <= 1) {
-                    o.hp -= shieldBuilding(o, damageVs(E_SAPPER, o.type, 30, o.owner));
-                    o.alertTicks = 12;
-                    if (o.hp <= 0) killEntity(o);
-                }
-            }
-            notifyThrottled(t->owner, "A sapper charge rocks your walls!", 200);
-            killEntity(e);
-            if (t->hp <= 0 && t->alive) killEntity(*t);
-            break;
-        }
-        // Catapults need standoff — too close to arm the sling properly.
-        if (e.type == E_CATAPULT && d < 2) { e.state = S_IDLE; break; }
-        if (d <= unitRange(e)) {
-            if (e.atkCd <= 0) {
-                int rawDmg = unitAtk(e);
-                int dmg = damageVs(e.type, t->type, rawDmg, t->owner);
-                // High ground: ranged fire strikes harder downhill (+50%) and
-                // loses force shooting up a cliff face (-25%). Melee unaffected.
-                if (isRanged(e.type)) {
-                    int de = g.map[e.y][e.x].elev - g.map[t->y][t->x].elev;
-                    if      (de > 0) dmg = dmg * 3 / 2;
-                    else if (de < 0) dmg = std::max(1, dmg * 3 / 4);
-                }
-                // Cavalry charge: several unbroken strides into the foe land a
-                // crushing first blow — but a braced spearman eats the charge,
-                // and buildings don't flinch.
-                bool charged = false;
-                if ((e.type==E_KNIGHT || e.type==E_HUSSAR) && e.chargeSteps >= 4
-                        && t->type != E_SPEARMAN && !isBuilding(t->type)) {
-                    dmg *= 2; charged = true;
-                }
-                // Winded attackers hit softer (stamina also bites in unitAtk).
-                dmg = shieldBuilding(*t, dmg);
-                t->hp -= dmg;
-                e.atkCd = STATS[e.type].atkSpeed * COMBAT_PACE / 100;
-                e.chargeSteps = 0;   // the charge (if any) is spent on this blow
-                if (hasMorale(e.type)) e.stamina = std::max(0, e.stamina - 2);
-                e.alertTicks = 12; t->alertTicks = 12;
-                // A wound shakes resolve; a charge shakes it harder.
-                if (hasMorale(t->type)) {
-                    int md = 2 + dmg * 15 / std::max(1, t->maxHp);
-                    if (charged) md += 10;
-                    t->morale = std::max(0, t->morale - md);
-                }
-                // Charge knockback + stun: shove the target back a free tile.
-                if (charged) {
-                    t->atkCd = std::max(t->atkCd, STATS[t->type].atkSpeed * COMBAT_PACE / 100);
-                    int kx = t->x + ((t->x>e.x)-(t->x<e.x));
-                    int ky = t->y + ((t->y>e.y)-(t->y<e.y));
-                    if (inBounds(kx,ky) && isPassable(kx,ky) && !entityAt(kx,ky)
-                            && canStep(t->x,t->y,kx,ky,false)) {
-                        t->x = kx; t->y = ky; t->path.clear(); t->pathIdx = 0;
-                    }
-                }
-                if (t->type != E_NONE) notifyThrottled(t->owner, "Your people are under attack!", 200);
-                if (isRanged(e.type)) {
-                    // Siege engines hurl boulders; everything else looses bolts/arrows.
-                    char pc = (e.type==E_CATAPULT) ? 'o'
-                            : (e.type==E_TREBUCHET) ? 'O' : '-';
-                    int pcol = (e.type==E_CATAPULT || e.type==E_TREBUCHET)
-                             ? CP_PROJ_BOULDER : CP_PROJ_ARROW;
-                    spawnProjectile(e.x, e.y, t->x, t->y, pc, pcol);
-                }
-                // Siege shot carries burning pitch: a hit on a building may
-                // set it alight (wet weather damps it, drought and gales feed it).
-                if ((e.type == E_CATAPULT || e.type == E_TREBUCHET) && t->alive && isBuilding(t->type))
-                    igniteBuilding(*t, 4);
-                // Catapult splash: 1-tile radius around impact centre, ~1/3 of the
-                // raw damage to anyone but the prime target (per-victim building
-                // modifier still applies). Friendly fire is on.
-                if (e.type == E_CATAPULT) {
-                    auto& ts = STATS[t->type];
-                    int tcx = t->x + ts.sizeW/2, tcy = t->y + ts.sizeH/2;
-                    int primeId = t->id, splashRaw = rawDmg / 3;
-                    for (auto& o : g.entities) {
-                        if (!o.alive || o.id == primeId) continue;
-                        auto& os = STATS[o.type];
-                        int ox = std::max(o.x, std::min(tcx, o.x + os.sizeW - 1));
-                        int oy = std::max(o.y, std::min(tcy, o.y + os.sizeH - 1));
-                        if (std::abs(ox - tcx) <= 1 && std::abs(oy - tcy) <= 1) {
-                            int splashDmg = shieldBuilding(o, damageVs(E_CATAPULT, o.type, splashRaw, o.owner));
-                            o.hp -= splashDmg; o.alertTicks = 12;
-                            if (o.hp <= 0) killEntity(o);
-                        }
-                    }
-                }
-                if (t->hp <= 0) {
-                    bool hunted = (t->owner == OWNER_NATURE && e.owner < OWNER_NATURE);
-                    if (hunted && e.type == E_PEASANT && e.carrying == 0) {
-                        // Peasant hunter hauls the carcass back to a Mill/TC/Castle.
-                        int food = (t->type==E_SHEEP)?80:(t->type==E_DEER)?120:(t->type==E_BOAR)?100:30;
-                        e.carrying = food; e.gatherType = 3; e.foodKind = F_MEAT;
-                        e.rallyX = -1; e.rallyY = -1; // sentinel: don't auto-resume after dropoff
-                        Entity* dep = findDepot(e);
-                        if (dep) {
-                            e.state = S_RETURNING;
-                            e.targetId = dep->id; e.targetX = dep->x; e.targetY = dep->y;
-                            e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-                            notify(e.owner, std::string("Hunted! Hauling ") + std::to_string(food) + " food.");
-                        } else {
-                            e.carrying = 0; e.state = S_IDLE;
-                            notify(e.owner, "Killed game but no Mill/TC nearby — meat wasted.");
-                        }
-                    } else {
-                        // Non-peasant kills (e.g. militia defending base) waste the carcass.
-                        e.state = S_IDLE;
-                    }
-                    // Felling an enemy soldier bloods the attacker — 3 kills
-                    // make a militia a veteran banner (hasMorale / unitAtk).
-                    if (isUnit(t->type) && t->owner < OWNER_NATURE && hasMorale(t->type)
-                            && e.owner < OWNER_NATURE)
-                        e.kills++;
-                    killEntity(*t);
-                }
-            } else e.atkCd--;
-        } else {
-            // A deployed trebuchet is anchored — it cannot walk after a target
-            // that left its throw. Stand down; pack (D) to reposition.
-            if (e.type == E_TREBUCHET) {
-                e.state = S_IDLE; e.targetId = -1;
-                notify(e.owner, "Target out of range — pack the trebuchet (D) to move.");
-                break;
-            }
-            // Re-path if our path is exhausted OR target wandered away from its end.
-            bool stale = e.path.empty() || e.pathIdx >= (int)e.path.size();
-            if (!stale) {
-                auto end = e.path.back();
-                if (dist(end.first, end.second, t->x, t->y) > 2) stale = true;
-            }
-            if (stale) {
-                e.path = findPathFor(e, t->x, t->y); e.pathIdx = 0;
-                // Target truly unreachable — drop back to idle so we don't spin
-                // re-pathing every tick. Auto-aggro will pick another fight.
-                if (e.path.empty()) { e.state = S_IDLE; e.targetId = -1; break; }
-            }
-            moveAlongPath(e);
-        }
-        break;
-    }
-    case S_GATHERING: {
-        int d = dist(e.x, e.y, e.targetX, e.targetY);
-        if (d <= 1) {
-            Tile& tile = g.map[e.targetY][e.targetX];
-            bool isW     = (tile.terrain==T_FOREST||tile.terrain==T_PINE||tile.terrain==T_PALM||tile.terrain==T_DEAD_TREE);
-            bool isBerry = (tile.terrain == T_BERRY);
-            bool isFishT = (tile.terrain == T_FISH);
-            if ((tile.terrain==T_GOLD||isW||isBerry||isFishT) && tile.resources > 0) {
-                e.gatherCd++;
-                if (e.gatherCd >= GATHER_TICKS) {
-                    e.gatherCd = 0;
-                    int rate = GATHER_RATE;
-                    if (e.owner < MAX_PLAYERS) {
-                        int civ = g.players[e.owner].civ;
-                        if (civ == CIV_HILLFOLK   && tile.terrain == T_GOLD) rate = rate * 5 / 4;
-                        if (civ == CIV_FENLANDERS && isFishT)                rate = rate * 5 / 4;
-                    }
-                    int amt = std::min(rate, tile.resources);
-                    tile.resources -= amt; e.carrying += amt;
-                    if (tile.resources <= 0)
-                        tile.terrain = isFishT ? T_WATER : isBerry ? T_GRASS : T_DIRT;
-                    if (e.carrying >= CARRY_MAX || tile.resources <= 0) {
-                        Entity* dep = findDepot(e);
-                        if (dep) {
-                            e.state = S_RETURNING; e.targetId = dep->id;
-                            e.targetX = dep->x; e.targetY = dep->y;
-                            e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-                        } else e.state = S_IDLE;
-                    }
-                }
-            } else {
-                // Tile depleted (beaten to it) — seek another nearby node
-                if (!findNearbyResource(e)) e.state = S_IDLE;
-            }
-        } else {
-            moveAlongPath(e);
-            if (e.path.empty() && dist(e.x,e.y,e.targetX,e.targetY) > 1) {
-                e.path = findPathFor(e, e.targetX, e.targetY); e.pathIdx = 0;
-                if (e.path.empty()) e.state = S_IDLE;
-            }
-        }
-        break;
-    }
-    case S_RAIDING: {
-        Entity* yard = findEntity(e.targetId);
-        if (!yard || !yard->alive || yard->owner == e.owner || yard->underConstruction) {
-            e.state = S_IDLE; break;
-        }
-        int edible = 0;
-        for (int k = 0; k < F_COUNT; k++) if (k != F_ALE) edible += yard->storeFood[k];
-        if (yard->storeGold + yard->storeWood + edible <= 0) { e.state = S_IDLE; break; }
-        int d = dist(e.x, e.y, yard->x, yard->y);
-        if (getenv("REALM_AI_DEBUG") && (g.tick % 50 == 0))
-            fprintf(stderr, "[raid] unit %d at (%d,%d) yard (%d,%d) d=%d\n", e.id, e.x, e.y, yard->x, yard->y, d);
-        if (d <= STATS[yard->type].sizeW) {
-            // At the piles: grab the tallest one and leg it. The victim's
-            // realm totals shrink NOW — the goods only join the raider's
-            // treasury if the courier run home survives (see S_RETURNING;
-            // a dead raider scatters it as loot like any other courier).
-            Player& victim = g.players[yard->owner];
-            const int RAID_CARRY = 30;
-            int kind = 0, amt = yard->storeGold;              // 0 gold, 1 wood, 2 food
-            if (yard->storeWood > amt) { kind = 1; amt = yard->storeWood; }
-            if (edible          > amt) { kind = 2; amt = edible; }
-            int take = std::min(RAID_CARRY, amt);
-            if (kind == 0)      { yard->storeGold -= take; victim.gold -= std::min(take, victim.gold); e.gatherType = 0; }
-            else if (kind == 1) { yard->storeWood -= take; victim.wood -= std::min(take, victim.wood); e.gatherType = 1; }
-            else {
-                int left = take;
-                for (int k = 0; k < F_COUNT && left > 0; k++) {
-                    if (k == F_ALE) continue;
-                    int c = std::min(left, yard->storeFood[k]);
-                    yard->storeFood[k] -= c; left -= c;
-                }
-                victim.food -= std::min(take, victim.food);
-                e.gatherType = 3; e.foodKind = F_GRAIN;
-            }
-            e.carrying = take;
-            if (e.owner <= MAX_PLAYERS) g.statRaids[e.owner]++;
-            e.rallyX = -1; e.rallyY = -1;                     // no auto-resume after dropoff
-            e.state = S_RETURNING; e.targetId = -1;           // S_RETURNING finds our depot
-            notifyThrottled(yard->owner, "Raiders are plundering your Stockyard!", 100);
-            notify(e.owner, std::string("Plundered ") + std::to_string(take)
-                   + (kind==0 ? " gold" : kind==1 ? " wood" : " food") + " — run for home!");
-        } else {
-            moveAlongPath(e);
-            if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
-                e.path = findPathFor(e, yard->x, yard->y); e.pathIdx = 0;
-                if (e.path.empty()) e.state = S_IDLE;
-            }
-        }
-        break;
-    }
-    case S_RETURNING: {
-        // Wagon haul: load at a depot when empty, unload when laden. Cargo
-        // leaves the realm's totals while on the road — a killed wagon
-        // scatters it as loot (see killEntity), an ambushed supply line.
-        if (e.type == E_WAGON) {
-            Entity* dep = findEntity(e.targetId);
-            if (!dep || !dep->alive || dep->underConstruction || !isBuilding(dep->type)
-                || dep->owner != e.owner) { e.state = S_IDLE; break; }
-            int d = dist(e.x, e.y, dep->x, dep->y);
-            if (d <= STATS[dep->type].sizeW + 1) {
-                Player& p = g.players[e.owner];
-                if (e.carrying == 0) {
-                    // Load the largest pile at this depot (ale travels too).
-                    int bestAmt = dep->storeGold, bestKind = -2;     // -2 gold, -1 wood, >=0 food kind
-                    if (dep->storeWood > bestAmt) { bestAmt = dep->storeWood; bestKind = -1; }
-                    for (int k = 0; k < F_COUNT; k++)
-                        if (dep->storeFood[k] > bestAmt) { bestAmt = dep->storeFood[k]; bestKind = k; }
-                    int take = std::min(bestAmt, WAGON_CAP);
-                    if (take > 0) {
-                        if (bestKind == -2)      { dep->storeGold -= take; p.gold -= std::min(take, p.gold); e.gatherType = 0; }
-                        else if (bestKind == -1) { dep->storeWood -= take; p.wood -= std::min(take, p.wood); e.gatherType = 1; }
-                        else {
-                            dep->storeFood[bestKind] -= take;
-                            if (bestKind != F_ALE) p.food -= std::min(take, p.food);
-                            e.gatherType = 3; e.foodKind = bestKind;
-                        }
-                        e.carrying = take;
-                        notify(e.owner, "Wagon loaded — right-click another depot to deliver.");
-                    } else notify(e.owner, "Nothing stored here to load.");
-                } else {
-                    if      (e.gatherType == 0) { p.gold += e.carrying; dep->storeGold += e.carrying; }
-                    else if (e.gatherType == 1) { p.wood += e.carrying; dep->storeWood += e.carrying; }
-                    else                        addFood(e.owner, e.foodKind, e.carrying, dep);
-                    e.carrying = 0;
-                    notify(e.owner, "Wagon unloaded.");
-                }
-                e.state = S_IDLE;
-            } else {
-                moveAlongPath(e);
-                if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
-                    e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-                }
-            }
-            break;
-        }
-        Entity* dep = findEntity(e.targetId);
-        if (!dep || !dep->alive) {
-            dep = findDepot(e);
-            if (!dep) { e.state = S_IDLE; break; }
-            e.targetId = dep->id; e.targetX = dep->x; e.targetY = dep->y;
-            e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-        }
-        int d = dist(e.x, e.y, dep->x, dep->y);
-        if (d <= STATS[dep->type].sizeW + 1) {
-            if      (e.gatherType == 0) { g.players[e.owner].gold += e.carrying; dep->storeGold += e.carrying; }
-            else if (e.gatherType == 1) { g.players[e.owner].wood += e.carrying; dep->storeWood += e.carrying; }
-            else if (e.gatherType == 3) addFood(e.owner, e.foodKind, e.carrying, dep); // farm/berry/hunt
-            else                        addFood(e.owner, F_FISH, e.carrying, dep);
-            e.carrying = 0;
-            // Farm courier: rallyX/Y stores the farm we came from — go back
-            // and resume tending. The field is walkable, so entityAt() on the
-            // rally tile can return whatever unit happens to stand there and
-            // the courier would abandon its farm — find it by footprint.
-            if (e.gatherType == 3 && inBounds(e.rallyX, e.rallyY)) {
-                Entity* home = nullptr;
-                for (auto& f : g.entities) {
-                    if (f.alive && f.type == E_FARM && f.owner == e.owner
-                        && !f.underConstruction
-                        && e.rallyX >= f.x && e.rallyX < f.x + STATS[E_FARM].sizeW
-                        && e.rallyY >= f.y && e.rallyY < f.y + STATS[E_FARM].sizeH) {
-                        home = &f; break;
-                    }
-                }
-                if (home) {
-                    e.state = S_BUILDING; e.targetId = home->id;
-                    e.targetX = home->x; e.targetY = home->y;
-                    e.path = findPathFor(e, home->x, home->y); e.pathIdx = 0;
-                    break;
-                }
-            }
-            // Hunters use rallyX = -1 sentinel — no auto-resume after dropoff.
-            if (!inBounds(e.rallyX, e.rallyY)) { e.state = S_IDLE; break; }
-            Tile& rt = g.map[e.rallyY][e.rallyX];
-            bool isW = (rt.terrain==T_FOREST||rt.terrain==T_PINE||rt.terrain==T_PALM||rt.terrain==T_DEAD_TREE);
-            bool isBerry = (rt.terrain == T_BERRY);
-            bool isFishT = (rt.terrain == T_FISH);
-            if ((rt.terrain==T_GOLD||isW||isBerry||isFishT) && rt.resources > 0) {
-                e.state = S_GATHERING; e.targetX = e.rallyX; e.targetY = e.rallyY;
-                e.path = findPathFor(e, e.rallyX, e.rallyY); e.pathIdx = 0;
-            } else {
-                // Rally point depleted — seek another nearby node of the same type
-                if (!findNearbyResource(e)) e.state = S_IDLE;
-            }
-        } else {
-            moveAlongPath(e);
-            if (e.path.empty() && dist(e.x,e.y,dep->x,dep->y) > STATS[dep->type].sizeW+1) {
-                e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-            }
-        }
-        break;
-    }
-    case S_ENTERING: {
-        Entity* bld = findEntity(e.targetId);
-        // Claimable neutrals (ruins, watermills, posts, shrines) accept anyone
-        // while neutral or already theirs. Everything else is own-only.
-        bool ruinOk = bld && isClaimable(bld->type)
-                   && (bld->owner == OWNER_NATURE || bld->owner == e.owner);
-        if (!bld || !bld->alive || bld->underConstruction || !canGarrisonIn(bld->type)
-            || (bld->owner != e.owner && !ruinOk)) {
-            e.state = S_IDLE; break;
-        }
-        int bw = STATS[bld->type].sizeW, bh = STATS[bld->type].sizeH;
-        int bx2 = bld->x + bw - 1, by2 = bld->y + bh - 1;
-        int cx = std::max(bld->x, std::min(e.x, bx2));
-        int cy = std::max(bld->y, std::min(e.y, by2));
-        if (dist(e.x, e.y, cx, cy) <= 1) {
-            if ((int)bld->garrison.size() < garrisonCap(bld->type)) {
-                bld->garrison.push_back(e.id);
-                e.state = S_GARRISONED;
-                e.x = bld->x; e.y = bld->y;
-                e.path.clear(); e.pathIdx = 0; e.stuckTicks = 0;
-                notify(e.owner, std::string("Garrisoned in ") + STATS[bld->type].name);
-                // First unit into a neutral claimable claims it; it reverts
-                // when the last one leaves.
-                if (isClaimable(bld->type) && bld->owner != e.owner) {
-                    bld->owner = e.owner;
-                    notify(e.owner, std::string(STATS[bld->type].name) + " claimed — your banner flies here.");
-                }
-            } else {
-                notify(e.owner, std::string(STATS[bld->type].name) + " is full");
-                e.state = S_IDLE;
-            }
-        } else {
-            moveAlongPath(e);
-            if (e.path.empty()) {
-                int bestAX = bld->x-1, bestAY = bld->y, bestAD = 99999;
-                for (int dy = -1; dy <= bh; dy++) for (int dx = -1; dx <= bw; dx++) {
-                    if (dx>=0 && dx<bw && dy>=0 && dy<bh) continue;
-                    int nx = bld->x+dx, ny = bld->y+dy;
-                    if (inBounds(nx,ny) && isPassable(nx,ny)) {
-                        int d2 = mdist(e.x, e.y, nx, ny);
-                        if (d2 < bestAD) { bestAD = d2; bestAX = nx; bestAY = ny; }
-                    }
-                }
-                e.path = findPathFor(e, bestAX, bestAY); e.pathIdx = 0;
-                if (e.path.empty()) e.state = S_IDLE;
-            }
-        }
-        break;
-    }
-    case S_GARRISONED:
-        break; // Stays inside; building handles its own attacks.
-    case S_BUILDING: {
-        Entity* bld = findEntity(e.targetId);
-        if (!bld || !bld->alive) { e.state = S_IDLE; break; }
-        // Tending a completed farm — work from INSIDE the square, ferrying
-        // ripe harvest to a depot. Fields are walkable crops now.
-        if (!bld->underConstruction && bld->type == E_FARM) {
-            int d = distToBuilding(e.x, e.y, *bld);
-            // Haul when there's a full peasant-load waiting — leaving at every
-            // 3-grain dribble kept the tender on the road (an untended field
-            // stops growing), which read as "the farm barely produces". A
-            // spent late-autumn field yields nothing more, so any leftover is
-            // worth banking before winter kills the wheat.
-            bool fieldSpent = (getSeason() == AUTUMN && getSeasonProgress() >= 0.6f);
-            int loadWorth = fieldSpent ? 1 : std::min(CARRY_MAX, FARM_CAP);
-            if (d <= 1 && bld->carrying >= loadWorth && e.carrying == 0) {
-                int take = std::min(bld->carrying, CARRY_MAX);
-                e.carrying = take; bld->carrying -= take;
-                e.gatherType = 3; e.foodKind = F_GRAIN; // wheat harvest
-                e.rallyX = bld->x; e.rallyY = bld->y; // return-to point: this farm
-                Entity* dep = findDepot(e);
-                if (dep) {
-                    e.state = S_RETURNING;
-                    e.targetId = dep->id; e.targetX = dep->x; e.targetY = dep->y;
-                    e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-                } else {
-                    // No depot available — drop the harvest back on the farm and keep tending
-                    bld->carrying += take; e.carrying = 0;
-                }
-                break;
-            }
-            if (d > 0) {
-                // Not in the field yet — walk into it.
-                moveAlongPath(e);
-                if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
-                    e.path = findPathFor(e, bld->x, bld->y); e.pathIdx = 0;
-                }
-            } else if (!e.path.empty()) {
-                // Arrived inside the square with approach path left over.
-                // Nothing consumes it once d == 0, and the hoe-drift below is
-                // gated on an empty path — the stale tail froze tenders into
-                // statues on their entry furrow. Drop it.
-                e.path.clear(); e.pathIdx = 0;
-            } else if ((g.tick + e.id * 13) % 45 == 0) {
-                // In the field: drift to another furrow now and then — a
-                // tender hoeing their way around the square, not a statue.
-                auto& fs = STATS[E_FARM];
-                int cx[3], cy[3], cn = 0;
-                for (int dy2 = 0; dy2 < fs.sizeH; dy2++) for (int dx2 = 0; dx2 < fs.sizeW; dx2++) {
-                    int nx = bld->x+dx2, ny = bld->y+dy2;
-                    if ((nx == e.x && ny == e.y) || !inBounds(nx,ny)) continue;
-                    if (!isPassable(nx,ny) || !canStep(e.x, e.y, nx, ny, false)) continue;
-                    if (cn < 3) { cx[cn] = nx; cy[cn] = ny; cn++; }
-                }
-                if (cn > 0) {
-                    int k = simRand() % cn;
-                    e.x = cx[k]; e.y = cy[k];   // one hoe-step; all field tiles adjoin
-                }
-            }
-            break;
-        }
-        if (!bld->underConstruction) {
-            // The building just finished: send the builder straight to work if
-            // it raised a resource depot near a matching resource — lumber camp
-            // → wood, mining camp → gold, mill → nearby berries.
-            int bt = bld->type, ox = bld->x, oy = bld->y;
-            bool tasked = (bt==E_LUMBER_CAMP) ? autoHarvestNear(e, ox, oy, 1, 12)
-                        : (bt==E_MINING_CAMP) ? autoHarvestNear(e, ox, oy, 0, 12)
-                        : (bt==E_MILL)        ? autoHarvestNear(e, ox, oy, 3, 12)
-                        : false;
-            if (!tasked) e.state = S_IDLE;
-            break;
-        }
-        int bx2 = bld->x + STATS[bld->type].sizeW - 1, by2 = bld->y + STATS[bld->type].sizeH - 1;
-        int cx = std::max(bld->x, std::min(e.x, bx2));
-        int cy = std::max(bld->y, std::min(e.y, by2));
-        if (dist(e.x, e.y, cx, cy) > 1) {
-            moveAlongPath(e);
-            // Re-path at most every 10 ticks (staggered by id): an unreachable
-            // site used to trigger a full A* every tick per stuck builder —
-            // pure CPU burn that never went anywhere.
-            if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
-                // Re-scan for the nearest free adjacent tile
-                int bestAX = bld->x-1, bestAY = bld->y, bestAD = 99999;
-                int bw = STATS[bld->type].sizeW, bh = STATS[bld->type].sizeH;
-                for (int dy = -1; dy <= bh; dy++) for (int dx = -1; dx <= bw; dx++) {
-                    if (dx>=0&&dx<bw&&dy>=0&&dy<bh) continue;
-                    int nx = bld->x+dx, ny = bld->y+dy;
-                    if (inBounds(nx,ny) && isPassable(nx,ny)) {
-                        int d2 = mdist(e.x,e.y,nx,ny);
-                        if (d2 < bestAD) { bestAD=d2; bestAX=nx; bestAY=ny; }
-                    }
-                }
-                e.path = findPathFor(e, bestAX, bestAY); e.pathIdx = 0;
-            }
-        }
-        break;
-    }
+    case S_IDLE:       tickIdle(e); break;
+    case S_MOVING:     tickMoving(e); break;
+    case S_ROUTING:    tickRouting(e); break;
+    case S_ATTACKING:  tickAttacking(e); break;
+    case S_GATHERING:  tickGathering(e); break;
+    case S_RAIDING:    tickRaiding(e); break;
+    case S_RETURNING:  tickReturning(e); break;
+    case S_ENTERING:   tickEntering(e); break;
+    case S_GARRISONED: break;   // stays inside; the building handles its own attacks
+    case S_BUILDING:   tickBuilder(e); break;
     default: break;
     }
 }
