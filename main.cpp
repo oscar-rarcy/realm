@@ -654,10 +654,10 @@ int main(int argc, char** argv) {
             if (g.map[y][x].terrain == T_GLACIER) {
                 ice++;
                 if (g.map[y][x+1].terrain != T_GLACIER || entityAt(x, y) || entityAt(x+1, y)) continue;
-                int near = 99999;
+                int closest = 99999;   // (not "near": that's a macro in the Windows headers)
                 for (auto& e : g.entities)
-                    if (e.alive && e.type == E_TOWNHALL) near = std::min(near, dist(x, y, e.x, e.y));
-                if (near > best) { best = near; gx = x; gy = y; }
+                    if (e.alive && e.type == E_TOWNHALL) closest = std::min(closest, dist(x, y, e.x, e.y));
+                if (closest > best) { best = closest; gx = x; gy = y; }
             }
         if (gx < 0) { printf("FAIL: no glacier on the Switzerland map\n"); return 1; }
         int cold = spawnEntity(E_MILITIA, 0, gx, gy), warm = spawnEntity(E_MILITIA, 0, gx + 1, gy);
