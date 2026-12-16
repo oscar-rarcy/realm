@@ -12,6 +12,8 @@
 // Include only from save.cpp and commands.cpp.
 #pragma once
 #include "realm.h"
+#include <cstdint>
+#include <vector>
 
 template<class V> void visitTile(V& v, Tile& t) {
     v(t.terrain); v(t.resources); v(t.biome);
