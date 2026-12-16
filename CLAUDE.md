@@ -21,8 +21,10 @@ it maps every file and has cookbooks for the common changes.
    - Save layout changed → `SAVE_VERSION` (save.cpp)
    - Replay header/commands changed → `REP_VERSION` (commands.cpp)
    - ANY sim-rules or wire change → `NET_PROTO_VERSION` (net.cpp)
-   - New hashed state → add to `simStateHash()` (commands.cpp) AND
-     to save read/write; expect the verify baseline hash to change.
+   - New sim state → add it ONCE to the visitors in `simstate.h`; save,
+     load and `simStateHash()` all walk that list. Seat-local fields (UI
+     throttles, cosmetics) use `v.local()`: saved, not hashed. Expect the
+     verify baseline hash to change, and bump `SAVE_VERSION`.
 5. **After ANY change: `make check`.** Two identical hashes = the sim
    still reproduces. CI runs the same on Linux/macOS/Windows per push.
 

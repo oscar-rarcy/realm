@@ -26,7 +26,8 @@ replays, multiplayer and `make check` — protect it above all else.
 | `render.cpp` | Colours (incl. team + torchlight pairs), `getTerrainVisual` (seasons/night/glow), `renderMap` (+`rmPreparePass` masks: litMask intensity, wallGrid connectivity), overlays. |
 | `ui.cpp` | Top bar, side panel + menus, minimap, help sheet, save/load overlay, net banners, post-match Chronicle. |
 | `input.cpp` | All keys + mouse; every verb becomes a `pushCmd`. Modal handlers first, then the big switch. |
-| `save.cpp` | Versioned binary save/load + `peekSave` for the slot browsers. |
+| `simstate.h` | THE list of sim state: field visitors for Tile/Player/Entity/Game scalars. Save, load and the desync hash all walk it. |
+| `save.cpp` | Versioned binary save/load (writer/reader visitors over `simstate.h`; a corrupt file leaves the game untouched) + `peekSave` for the slot browsers. |
 | `sdl_shim.{h,cpp}` | The ncurses-shaped API over SDL2 for the standalone app: fonts, mouse synthesis, ACS glyph set. |
 
 ## Cookbooks
@@ -78,9 +79,10 @@ Expect the `make check` baseline hash to change — that's fine, it only
 has to be IDENTICAL across two runs. Never keep sim state in a function-
 local `static` (a process-lifetime counter broke save/load and would
 desync a second match in one session); per-match caches need a reset
-hook called from `resetMatchState` and `loadGame` (see `aiResetCaches`). Add new sim state to
-`simStateHash()`, `saveGame`/`loadGame`, and reset in `resetMatchState`;
-bump `SAVE_VERSION` and `NET_PROTO_VERSION`.
+hook called from `resetMatchState` and `loadGame` (see `aiResetCaches`). Add new sim state
+once to the visitors in `simstate.h` (save, load and `simStateHash()` all
+walk them), set its starting value in `resetMatchState`, and bump
+`SAVE_VERSION` and `NET_PROTO_VERSION`.
 
 ## Testing map
 

@@ -1,4 +1,5 @@
 #include "realm.h"
+#include "simstate.h"
 #include <cstdio>
 #ifdef _WIN32
 #include <direct.h>
@@ -722,45 +723,28 @@ static inline void fnv(unsigned long long& h, long long v) {
     }
 }
 
-unsigned long long simStateHash() {
+// Hasher: FNV-1a over the raw bytes of every field simstate.h lists,
+// except v.local() ones (seat-local UI state that legitimately differs
+// between the machines of one MP match).
+struct SimHasher {
     unsigned long long h = 1469598103934665603ull;
-    fnv(h, g.tick);
-    fnv(h, (long long)g.rngState);
-    fnv(h, g.siteHoldOwner); fnv(h, g.siteHoldTicks);
-    fnv(h, g.weather); fnv(h, g.weatherTimer); fnv(h, g.nextWeather);
-    fnv(h, g.windDir); fnv(h, g.windStr); fnv(h, g.dryTicks);
-    fnv(h, g.drought); fnv(h, g.flooded); fnv(h, g.lastFogRoll);
-    fnv(h, g.winterSeverity);
-    // Terrain is sim state too (mud, floods, paving, thaw, quarrying) — fold
-    // a cheap digest of it in so a terrain-only desync can't hide.
-    for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) {
-        const Tile& t = g.map[y][x];
-        fnv(h, (int)t.terrain * 131 + t.seasonal * 7 + t.resources);
+    void bytes(const void* p, size_t n) {
+        const unsigned char* c = (const unsigned char*)p;
+        for (size_t i = 0; i < n; i++) { h ^= c[i]; h *= 1099511628211ull; }
     }
-    for (int p = 0; p <= MAX_PLAYERS; p++) {
-        const Player& pl = g.players[p];
-        fnv(h, pl.gold); fnv(h, pl.wood); fnv(h, pl.food);
-        fnv(h, pl.supply); fnv(h, pl.supplyMax);
-        fnv(h, pl.alive ? 1 : 0); fnv(h, pl.research);
-        fnv(h, pl.era); fnv(h, pl.civ);
-        fnv(h, pl.aiPersona); fnv(h, pl.aiWaveCd); fnv(h, pl.aiRaidCd);
-        fnv(h, pl.hearthsCold);
+    template<class T> void operator()(const T& v) { bytes(&v, sizeof(T)); }
+    template<class T> void local(const T&) {}
+    template<class T> void vec(const std::vector<T>& v) {
+        int32_t n = (int32_t)v.size(); (*this)(n);
+        if (n) bytes(v.data(), sizeof(T) * n);
     }
-    for (const auto& e : g.entities) {
-        if (!e.alive) continue;
-        fnv(h, e.id); fnv(h, e.type); fnv(h, e.owner);
-        fnv(h, e.x); fnv(h, e.y); fnv(h, e.hp);
-        fnv(h, e.state); fnv(h, e.carrying);
-        fnv(h, e.targetId); fnv(h, (int)e.garrison.size());
-        fnv(h, e.storeGold); fnv(h, e.storeWood);
-        for (int k = 0; k < F_COUNT; k++) fnv(h, e.storeFood[k]);
-        fnv(h, e.aleTicks);
-        fnv(h, e.morale); fnv(h, e.routTicks); fnv(h, e.chargeSteps);
-        fnv(h, e.stamina); fnv(h, e.kills);
-        fnv(h, e.prisoner); fnv(h, e.origOwner); fnv(h, e.captureTicks);
-        fnv(h, e.entrenchTicks); fnv(h, e.burnTicks);
-    }
-    return h;
+    void entityCount(const std::vector<Entity>&) {}
+};
+
+unsigned long long simStateHash() {
+    SimHasher hs;
+    visitSim(hs, true);
+    return hs.h;
 }
 
 // Desync bisection: REALM_HASH=1 logs every 100 ticks (REALM_HASH_EVERY=k

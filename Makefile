@@ -28,7 +28,7 @@ all: $(TARGET)
 $(TARGET): $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(NCURSES_LIBS) $(PLATFORM_LIBS)
 
-obj/%.o: %.cpp realm.h | obj
+obj/%.o: %.cpp realm.h simstate.h | obj
 	$(CXX) $(CXXFLAGS) $(NCURSES_CFLAGS) -c -o $@ $<
 
 obj:
@@ -62,7 +62,7 @@ gui-build: $(GUI_TARGET)
 $(GUI_TARGET): $(GUI_OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(GUI_OBJS) $(SDL_LIBS) $(PLATFORM_LIBS)
 
-gui/%.o: %.cpp realm.h sdl_shim.h | gui
+gui/%.o: %.cpp realm.h simstate.h sdl_shim.h | gui
 	$(CXX) $(CXXFLAGS) -DUSE_SDL_SHIM $(SDL_CFLAGS) -c -o $@ $<
 
 gui:

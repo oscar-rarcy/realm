@@ -1,6 +1,8 @@
 #include "realm.h"
 #include <cstdio>
 #include <cstdint>
+#include <type_traits>
+#include "simstate.h"
 
 // Save/load: simple binary dump of the game struct. Skips transient state
 // (projectiles, status text, cursor) and rebuilds derived caches on load.
@@ -14,16 +16,58 @@
 //   - Skips garbage corrupt files via fread return-value checks
 
 static constexpr char MAGIC[4] = {'R','L','M','2'};
-static constexpr int  SAVE_VERSION = 17; // v17: weather fronts/wind/drought/flood, Tile.seasonal, Player.hearthsCold, Entity.burnTicks
+static constexpr int  SAVE_VERSION = 18; // v18: body via simstate.h visitors (no struct padding). v17: weather fronts/wind/drought/flood, Tile.seasonal, Player.hearthsCold, Entity.burnTicks
 static constexpr int  MAX_ENTITIES = 100000;
 static constexpr int  MAX_VEC_LEN  = 50000;
 
-// Tiny IO wrappers. wr returns nothing (writes assumed to succeed for fast
-// fail at fclose / disk-full); rd returns false on short read so we can bail.
+// Header IO. The body (scalars, players, map, entities) goes through the
+// visitors in simstate.h — the same list the desync hash walks.
 template<typename T> static void wr(FILE* f, const T& v) { fwrite(&v, sizeof(T), 1, f); }
 template<typename T> static bool rd(FILE* f, T& v)        { return fread(&v, sizeof(T), 1, f) == 1; }
-static void wrBlock(FILE* f, const void* p, size_t n) { fwrite(p, 1, n, f); }
-static bool rdBlock(FILE* f, void* p, size_t n)        { return fread(p, 1, n, f) == n; }
+
+// Writer: appends every visited field to one buffer (one fwrite at the end).
+struct SaveWriter {
+    std::vector<unsigned char> buf;
+    void bytes(const void* p, size_t n) {
+        const unsigned char* c = (const unsigned char*)p;
+        buf.insert(buf.end(), c, c + n);
+    }
+    template<class T> void operator()(const T& v) {
+        static_assert(std::is_trivially_copyable<T>::value, "sim state must be POD");
+        bytes(&v, sizeof(T));
+    }
+    template<class T> void local(const T& v) { (*this)(v); }
+    template<class T> void vec(const std::vector<T>& v) {
+        int32_t n = (int32_t)v.size(); (*this)(n);
+        if (n) bytes(v.data(), sizeof(T) * n);
+    }
+    void entityCount(const std::vector<Entity>& es) { int32_t n = (int32_t)es.size(); (*this)(n); }
+};
+
+// Reader: walks the file image; any short read or insane length sets `bad`
+// and every later read becomes a no-op, so the caller checks once.
+struct SaveReader {
+    const unsigned char* p; const unsigned char* end; bool bad = false;
+    bool bytes(void* dst, size_t n) {
+        if (bad || (size_t)(end - p) < n) { bad = true; return false; }
+        memcpy(dst, p, n); p += n; return true;
+    }
+    template<class T> void operator()(T& v) { bytes(&v, sizeof(T)); }
+    template<class T> void local(T& v) { (*this)(v); }
+    template<class T> void vec(std::vector<T>& v) {
+        int32_t n = 0; (*this)(n);
+        if (bad || n < 0 || n > MAX_VEC_LEN) { bad = true; v.clear(); return; }
+        v.resize(n);
+        if (n) bytes(v.data(), sizeof(T) * n);
+    }
+    void entityCount(std::vector<Entity>& es) {
+        int32_t n = 0; (*this)(n);
+        if (bad || n < 0 || n > MAX_ENTITIES) { bad = true; n = 0; }
+        es.clear();
+        es.reserve(std::max(8192, n + 1024));
+        es.resize(n);
+    }
+};
 
 // Move src over dst. POSIX rename() replaces atomically; Windows rename()
 // refuses when dst exists — so every save to a used slot used to fail there.
@@ -98,61 +142,11 @@ bool saveGame(const char* path) {
     int64_t now = (int64_t)time(nullptr);
     wr(f, now);
 
-    // ----- GAME SCALARS -----
-    wr(f, g.nextId);   wr(f, g.tick);
-    wr(f, g.dayPhase); wr(f, g.seasonPhase);
-    wr(f, g.year);
-    wr(f, g.prevSeason); wr(f, g.prevTimePhase);
-    wr(f, g.attackNotifyCd);
-    wr(f, g.weather); wr(f, g.weatherTimer);
-    wr(f, g.biomeChoice); wr(f, g.layoutChoice);
-    wr(f, g.simSeed); wr(f, g.playerColor);
-    wr(f, g.winner); wr(f, g.aiTimer); wr(f, g.farmTimer);
-    wr(f, g.rngState);
-    wr(f, g.difficulty); wr(f, g.winterSeverity);
-    wr(f, g.siteHoldOwner); wr(f, g.siteHoldTicks);
-    wr(f, g.nextWeather); wr(f, g.windDir); wr(f, g.windStr);
-    wr(f, g.dryTicks); wr(f, g.drought); wr(f, g.flooded); wr(f, g.lastFogRoll);
-
-    // ----- PLAYERS, MAP -----
-    wrBlock(f, g.players, sizeof(g.players));
-    wrBlock(f, g.map, sizeof(g.map));
-
-    // ----- ENTITIES -----
-    int32_t entCount = (int32_t)g.entities.size();
-    wr(f, entCount);
-    for (auto& e : g.entities) {
-        wr(f, e.id); wr(f, e.type); wr(f, e.owner);
-        wr(f, e.x); wr(f, e.y); wr(f, e.hp); wr(f, e.maxHp);
-        wr(f, e.state); wr(f, e.targetId); wr(f, e.targetX); wr(f, e.targetY);
-        wr(f, e.pathIdx);
-        wr(f, e.moveCd); wr(f, e.atkCd); wr(f, e.gatherCd); wr(f, e.gatherType);
-        wr(f, e.producing); wr(f, e.prodProgress); wr(f, e.prodTime);
-        wr(f, e.underConstruction); wr(f, e.alive);
-        wr(f, e.rallyX); wr(f, e.rallyY);
-        wr(f, e.carrying); wr(f, e.stuckTicks); wr(f, e.alertTicks);
-        wr(f, e.rallySet); wr(f, e.researching);
-        wr(f, e.attackMove); wr(f, e.holdPosition);
-        wr(f, e.gateOpen); wr(f, e.gateLocked);
-        wr(f, e.convertTicks); wr(f, e.retreating);
-        wr(f, e.packed); wr(f, e.packTicks);
-        int32_t n = (int32_t)e.path.size(); wr(f, n);
-        for (auto& p : e.path) { wr(f, p.first); wr(f, p.second); }
-        n = (int32_t)e.queue.size(); wr(f, n);
-        for (int q : e.queue)    wr(f, q);
-        n = (int32_t)e.garrison.size(); wr(f, n);
-        for (int gid : e.garrison) wr(f, gid);
-        n = (int32_t)e.waypoints.size(); wr(f, n);
-        for (auto& w : e.waypoints) { wr(f, w.first); wr(f, w.second); }
-        wr(f, e.patrolMode);
-        wr(f, e.storeGold); wr(f, e.storeWood);
-        for (int k = 0; k < F_COUNT; k++) wr(f, e.storeFood[k]);
-        wr(f, e.foodKind); wr(f, e.aleTicks);
-        wr(f, e.morale); wr(f, e.routTicks); wr(f, e.chargeSteps);
-        wr(f, e.stamina); wr(f, e.kills);
-        wr(f, e.prisoner); wr(f, e.origOwner); wr(f, e.captureTicks);
-        wr(f, e.entrenchTicks); wr(f, e.burnTicks);
-    }
+    // ----- BODY: scalars, players, map, entities (simstate.h) -----
+    SaveWriter w;
+    w.buf.reserve(sizeof(g.map) + g.entities.size() * 320 + 4096);
+    visitSim(w, false);
+    fwrite(w.buf.data(), 1, w.buf.size(), f);
 
     // Check the stream is healthy before committing.
     if (ferror(f)) { fclose(f); remove(tmpPath); return false; }
@@ -179,79 +173,26 @@ bool loadGame(const char* path) {
     int64_t saveTime;
     if (!rd(f, saveTime)) { fclose(f); return false; }
 
-    // ----- GAME SCALARS -----
-    if (!rd(f, g.nextId))   { fclose(f); return false; }
-    if (!rd(f, g.tick))     { fclose(f); return false; }
-    rd(f, g.dayPhase); rd(f, g.seasonPhase);
-    rd(f, g.year);
-    rd(f, g.prevSeason); rd(f, g.prevTimePhase);
-    rd(f, g.attackNotifyCd);
-    rd(f, g.weather); rd(f, g.weatherTimer);
-    rd(f, g.biomeChoice); rd(f, g.layoutChoice);
-    rd(f, g.simSeed); rd(f, g.playerColor);
-    rd(f, g.winner); rd(f, g.aiTimer); rd(f, g.farmTimer);
-    rd(f, g.rngState);
-    rd(f, g.difficulty); rd(f, g.winterSeverity);
-    rd(f, g.siteHoldOwner); rd(f, g.siteHoldTicks);
-    rd(f, g.nextWeather); rd(f, g.windDir); rd(f, g.windStr);
-    rd(f, g.dryTicks); rd(f, g.drought); rd(f, g.flooded); rd(f, g.lastFogRoll);
+    // ----- BODY (simstate.h). Read the rest of the file into memory and
+    // decode it into a scratch copy first, so a truncated or corrupt save
+    // leaves the running game untouched.
+    std::vector<unsigned char> img;
+    {
+        unsigned char chunk[65536]; size_t n;
+        while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) img.insert(img.end(), chunk, chunk + n);
+    }
+    fclose(f);
+    static Game backup;   // scratch only (overwritten every load) — static keeps the big map off the stack
+    backup = g;
+    SaveReader r{img.data(), img.data() + img.size()};
+    visitSim(r, false);
+    if (r.bad) { g = backup; return false; }
+
     // Re-derive the battlefield name from the persisted seed/layout/climate.
     g.mapName = makeMapName(g.simSeed, g.layoutChoice, g.biomeChoice);
     // Commands queued against the pre-load world would mis-target ids in
     // the loaded one. The queue is transient, never saved — just drop it.
     g.pendingCmds.clear();
-
-    // ----- PLAYERS, MAP -----
-    if (!rdBlock(f, g.players, sizeof(g.players))) { fclose(f); return false; }
-    if (!rdBlock(f, g.map, sizeof(g.map)))         { fclose(f); return false; }
-
-    // ----- ENTITIES -----
-    int32_t entCount = 0;
-    if (!rd(f, entCount)) { fclose(f); return false; }
-    if (entCount < 0 || entCount > MAX_ENTITIES) { fclose(f); return false; }
-    g.entities.clear();
-    g.entities.reserve(std::max(8192, entCount + 1024));
-    for (int i = 0; i < entCount; i++) {
-        Entity e{};
-        if (!rd(f, e.id) || !rd(f, e.type) || !rd(f, e.owner)) { fclose(f); return false; }
-        rd(f, e.x); rd(f, e.y); rd(f, e.hp); rd(f, e.maxHp);
-        rd(f, e.state); rd(f, e.targetId); rd(f, e.targetX); rd(f, e.targetY);
-        rd(f, e.pathIdx);
-        rd(f, e.moveCd); rd(f, e.atkCd); rd(f, e.gatherCd); rd(f, e.gatherType);
-        rd(f, e.producing); rd(f, e.prodProgress); rd(f, e.prodTime);
-        rd(f, e.underConstruction); rd(f, e.alive);
-        rd(f, e.rallyX); rd(f, e.rallyY);
-        rd(f, e.carrying); rd(f, e.stuckTicks); rd(f, e.alertTicks);
-        rd(f, e.rallySet); rd(f, e.researching);
-        rd(f, e.attackMove); rd(f, e.holdPosition);
-        rd(f, e.gateOpen); rd(f, e.gateLocked);
-        rd(f, e.convertTicks); rd(f, e.retreating);
-        rd(f, e.packed); rd(f, e.packTicks);
-        int32_t n = 0;
-        if (!rd(f, n) || n < 0 || n > MAX_VEC_LEN) { fclose(f); return false; }
-        e.path.reserve(n);
-        for (int j = 0; j < n; j++) { int a, b; rd(f, a); rd(f, b); e.path.push_back({a,b}); }
-        if (!rd(f, n) || n < 0 || n > MAX_VEC_LEN) { fclose(f); return false; }
-        e.queue.reserve(n);
-        for (int j = 0; j < n; j++) { int q; rd(f, q); e.queue.push_back(q); }
-        if (!rd(f, n) || n < 0 || n > MAX_VEC_LEN) { fclose(f); return false; }
-        e.garrison.reserve(n);
-        for (int j = 0; j < n; j++) { int gid; rd(f, gid); e.garrison.push_back(gid); }
-        if (!rd(f, n) || n < 0 || n > MAX_VEC_LEN) { fclose(f); return false; }
-        e.waypoints.reserve(n);
-        for (int j = 0; j < n; j++) { int a, b; rd(f, a); rd(f, b); e.waypoints.push_back({a,b}); }
-        rd(f, e.patrolMode);
-        rd(f, e.storeGold); rd(f, e.storeWood);
-        for (int k = 0; k < F_COUNT; k++) rd(f, e.storeFood[k]);
-        rd(f, e.foodKind); rd(f, e.aleTicks);
-        rd(f, e.morale); rd(f, e.routTicks); rd(f, e.chargeSteps);
-        rd(f, e.stamina); rd(f, e.kills);
-        rd(f, e.prisoner); rd(f, e.origOwner); rd(f, e.captureTicks);
-        rd(f, e.entrenchTicks); rd(f, e.burnTicks);
-        g.entities.push_back(e);
-    }
-
-    fclose(f);
 
     // Wipe transient state and rebuild derived caches.
     g.projectiles.clear();
