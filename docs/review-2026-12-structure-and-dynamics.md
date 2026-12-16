@@ -225,15 +225,54 @@ Hillfolk walls. If Marchers still trail, give hussars a bonus vs peasants
 and wagons, so the raiding civ actually wins by raiding. If Builders still
 dominate duels, start their first wave earlier.
 
+### Implemented (16 Dec 2026)
+
+Refactors: **S1** (`simstate.h`: one field list walked by save, load and
+the hash), **S2** (`notify(owner, …)`; sim files no longer read
+`g.localPlayer`), **S4** (`tickEntity`, `applyCommand`, `handleInput` split;
+each split verified hash-identical). S3, S5, S6 and S7 are still open.
+
+Dynamics: **P1** (campaign opens mid-summer; Normal grace 4 min; no wave
+against a Hamlet-era seat before 8 min; +1 attack threshold per extra
+rival in FFAs), **P2** (every soldier costs wood; the AI sells a runaway
+woodpile), **P3** (spearman 35g 20w, crossbow cooldown 9 and +3 vs
+armoured; the AI reads real costs and trains pikes in response to cavalry),
+**P4** (no waves into or ahead of a blizzard/sandstorm, drought pushes and
+rain delays attacks, raid clock runs faster in fog and at night, peasants
+form a bucket line at a burning building — and so can the player, by
+right-clicking it).
+
+The sweep also found an AI bug that P1 alone couldn't fix: base defence
+treated a neighbour's *buildings* inside its 22-tile alarm ring as
+intruders and sent militia on attack-move into the next town, and idle
+soldiers auto-attacked any building in reach. In 8-player games that razed
+Hamlets inside the first minute. Defence now answers units only, with a
+plain attack; idle aggro ignores unarmed buildings (attack-move and direct
+orders still hit them).
+
+| | before | after |
+|---|---|---|
+| duel median length | 6.9 min | 10.5 min |
+| duels that reach the first winter | 4/24 | 22/24 |
+| eliminations while still a Hamlet (2p / 4p / 8p) | 21% / 31% / 56% | 15% / 1% / 13% |
+| first elimination, 8-player (median) | 2.3 min | 4.3 min |
+| duel survivor hoard, wood : gold | 8.9k : 497 (18:1) | 2.8k : 1.2k (2.4:1) |
+| duel wins Builder / Raider / Warlord | 13/19, 6/18, 5/11 | 9/19, 8/18, 5/11 |
+| Marcher Lords duel wins | 4/13 | 7/13 |
+
+Duels are still a little short of the 12–18 min target; the next knob is
+the Normal grace period (`graceTicks` in `aiCommandArmy`). P5 (weather UX)
+is partly done (fire right-click); P6 should be re-measured with humans.
+
 ### How to re-run the numbers
 
 ```sh
-export REALM_VERIFY_ALLAI=1
-for s in $(seq 1 24); do ./realm --verify $s 36000 1 -1 -1 > d-$s.txt & done; wait
+tools/sweep.sh /tmp/sweep          # 24 duels + 24 four-player + 8 eight-player
+WINTER_TICK=4500 python3 tools/sweep_analyze.py /tmp/sweep
 ```
 
-Name the files `a<ais>-s<seed>.txt` in one folder, then run
-`python3 tools/sweep_analyze.py <folder>`. It prints median match length,
+(`WINTER_TICK` is when the first winter starts: 4500 since the campaign
+opens in mid-summer; 9000 for the old spring start.) The analyzer prints median match length,
 eliminations, era timings, wins by civ and persona, and hoards. It relies
 on `--verify` printing a `match` line, the per-seat `eraT=` / `died=`
 ticks and the `weather` probe line. `python3 tools/cost_model.py`

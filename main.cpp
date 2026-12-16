@@ -105,7 +105,7 @@ static void resetMatchState(unsigned long long seed) {
     g.windDir = 0; g.windStr = 0; g.dryTicks = 0; g.drought = 0; g.flooded = 0;
     g.lastFogRoll = 0;   // initWeather() sets the real opening sky after mapgen
     g.buildPending = E_NONE; g.wallDragX = 0; g.wallDragY = 0;
-    g.dayPhase = 0.25f; g.seasonPhase = 0.0f; g.year = 1; g.prevSeason = -1;
+    g.dayPhase = 0.25f; g.seasonPhase = CAMPAIGN_START; g.year = 1; g.prevSeason = (int)CAMPAIGN_START % 4;
     g.prevTimePhase = 0; g.alarmMsgTick = 0; g.frozeMsgYear = -1;
     g.returnToMenu = false;
     g.cursorByMouse = false;

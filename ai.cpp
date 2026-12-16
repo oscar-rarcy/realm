@@ -28,6 +28,12 @@ Entity* aiBldg(int o, EntityType t)     { for(auto& e:g.entities) if(e.alive&&e.
 // build order adapts (a Fenlander AI never wants a stable; a Hamlet-era AI
 // doesn't burn workers trying to place a castle).
 static bool aiCan(int o, EntityType t) { return makeGate(o, t) == 0; }
+// Can seat o pay for unit t right now? Reads the real (civ-adjusted) costs,
+// so retuning STATS[] never leaves the AI checking stale prices.
+static bool aiAfford(int o, EntityType t) {
+    const Player& p = g.players[o];
+    return p.gold >= costGoldOf(o, t) && p.wood >= costWoodOf(o, t) && p.food >= trainFoodCost(t);
+}
 
 // Worker selection for AI construction. Prefers idle peasants; if none exist,
 // pulls one off gathering/returning so the AI doesn't deadlock.
@@ -420,6 +426,16 @@ static void aiScoutMission(const struct AICtx& cx);
 
 // Pick the best target for a wave originating from `attacker`.
 // Priority adapts to game phase: early = raid workers, late = destroy HQ.
+// Pacing (review P1): early on, nobody sends a full wave against a seat
+// that's still a Hamlet — let every player reach a real town before the
+// sieges start. Raids (CMD_RAID / plunder squads) are still allowed; they
+// hurt but don't eliminate. Ends at 8 min on Normal (11 Easy, 6 Hard).
+static bool aiShielded(int owner) {
+    if (owner < 0 || owner >= MAX_PLAYERS) return false;
+    const int until = (g.difficulty == 2) ? 4500 : (g.difficulty == 0) ? 8250 : 6000;
+    return g.tick < until && g.players[owner].era == ERA_HAMLET;
+}
+
 static int aiPickTarget(int o, Entity* attacker) {
     Entity* best = nullptr; int bestScore = -999999;
     bool lateGame = g.tick > 6000;
@@ -429,6 +445,7 @@ static int aiPickTarget(int o, Entity* attacker) {
         if (!e.alive || e.owner == o || e.owner == OWNER_NATURE) continue;
         if (e.state == S_GARRISONED) continue;
         if (!aiKnows(o, e)) continue;      // can't march on what it hasn't found
+        if (aiShielded(e.owner)) continue;
         int score = 0;
         if      (e.type == E_CATAPULT)                               score += 270; // neutralise siege threat first
         else if (e.type == E_WARSHIP)                                score += 220;
@@ -580,14 +597,17 @@ static void aiProduceAndTrain(const AICtx& cx) {
     // once the seams near home run dry a town can sit on 10000 wood and
     // never train another worker. Build a market when gold runs short
     // beside a surplus, then sell the surplus (one lot per AI tick). ===
+    // A runaway woodpile (more than 4x the gold, past 1500) is also worth
+    // turning into coin even when gold isn't short — idle wood wins nothing.
+    bool woodGlut = p.wood > 1500 && p.wood > 4 * p.gold;
     if (aiCan(o,E_MARKET) && aiCountAll(o,E_MARKET) == 0 && peas >= 4
-        && p.gold < 300 && (p.wood >= 350 || p.food >= 800)) {
+        && ((p.gold < 300 && (p.wood >= 350 || p.food >= 800)) || woodGlut)) {
         Entity* b = aiWorker(o);
         if (b) { int bx=-1,by=-1; aiBuildSpot(o,E_MARKET,bx,by); if(bx>=0) aiBuildAt(o,*b,E_MARKET,bx,by); }
     }
     if (Entity* mk = aiBldg(o, E_MARKET)) {
         int arg = -1;
-        if      (p.gold < 250 && p.wood >= 300)                   arg = 1;  // wood -> gold
+        if      ((p.gold < 250 && p.wood >= 300) || woodGlut)     arg = 1;  // wood -> gold
         else if (p.gold < 250 && p.food >= 700)                   arg = 3;  // food -> gold
         else if (p.wood < 60  && p.gold >= 900)                   arg = 0;  // gold -> wood
         if (arg >= 0) { Command c; c.type = CMD_TRADE; c.target = mk->id; c.arg = arg; aiCmd(c, o); }
@@ -621,37 +641,38 @@ static void aiProduceAndTrain(const AICtx& cx) {
     for (auto& br : g.entities) {
         if (!br.alive || br.owner != o || br.type != E_BARRACKS || br.underConstruction) continue;
         if (br.producing != E_NONE) continue;
-        if (aiCan(o,E_CATAPULT) && needSiege && cat < 3 && p.gold >= 150 && p.wood >= 40 && p.food >= 30) { aiTrain(o, br, E_CATAPULT); continue; }
+        if (aiCan(o,E_CATAPULT) && needSiege && cat < 3 && aiAfford(o, E_CATAPULT)) { aiTrain(o, br, E_CATAPULT); continue; }
         // Crossbowmen answer enemy cavalry: thrust punches plate. Needs a smith.
         if (aiCan(o,E_CROSSBOWMAN) && aiBldg(o, E_BLACKSMITH) && intel.playerCavalry >= 2
             && xbow < std::max(2, intel.playerCavalry)
-            && p.gold >= 70 && p.wood >= 30 && p.food >= 20) { aiTrain(o, br, E_CROSSBOWMAN); continue; }
-        // Spearmen counter the player's cavalry — train them in response to knights.
-        int sprCap = std::max(4, intel.playerArmy/3 + 2);
+            && aiAfford(o, E_CROSSBOWMAN)) { aiTrain(o, br, E_CROSSBOWMAN); continue; }
+        // Spearmen counter cavalry and lose to swords — a small picket by
+        // default, a real pike wall once enemy horse is seen.
+        int sprCap = (intel.playerCavalry > 0) ? std::max(4, intel.playerCavalry + 2) : 2;
         bool canSpear = aiCan(o,E_SPEARMAN), canArch = aiCan(o,E_ARCHER);
-        bool needSpears = (canSpear && spr < sprCap && p.gold >= 40 && p.food >= 20);
+        bool needSpears = (canSpear && spr < sprCap && aiAfford(o, E_SPEARMAN));
         if (needSpears && spr < arch) { aiTrain(o, br, E_SPEARMAN); continue; }
         // Alternate militia and archers for a balanced field force.
-        if (canArch && arch < mil && arch < archCap && p.gold >= 70 && p.food >= 20) { aiTrain(o, br, E_ARCHER);  continue; }
-        if (mil < milCap               && p.gold >= 60 && p.food >= 20) { aiTrain(o, br, E_MILITIA); continue; }
-        if (needSpears                                                  ) { aiTrain(o, br, E_SPEARMAN); continue; }
-        if (canArch && arch < archCap  && p.gold >= 70 && p.food >= 20) { aiTrain(o, br, E_ARCHER);  continue; }
+        if (canArch && arch < mil && arch < archCap && aiAfford(o, E_ARCHER))  { aiTrain(o, br, E_ARCHER);  continue; }
+        if (mil < milCap               && aiAfford(o, E_MILITIA))            { aiTrain(o, br, E_MILITIA); continue; }
+        if (needSpears)                                                        { aiTrain(o, br, E_SPEARMAN); continue; }
+        if (canArch && arch < archCap  && aiAfford(o, E_ARCHER))             { aiTrain(o, br, E_ARCHER);  continue; }
     }
     for (auto& st : g.entities) {
         if (!st.alive || st.owner != o || st.type != E_STABLE || st.underConstruction) continue;
         if (st.producing != E_NONE) continue;
         int husCap = (p.aiPersona == 1) ? 4 + diff : 2 + diff;   // Raiders love light horse
-        if      (aiCan(o,E_KNIGHT) && kni < kniCap && p.gold >= 120 && p.food >= 40) aiTrain(o, st, E_KNIGHT);
+        if      (aiCan(o,E_KNIGHT) && kni < kniCap && aiAfford(o, E_KNIGHT)) aiTrain(o, st, E_KNIGHT);
         // Hussars raid the player's economy — Raiders keep a whole stable of them.
         else if (aiCan(o,E_HUSSAR) && (kni >= 2 || p.aiPersona == 1)
-                 && hus < husCap && p.gold >= 80 && p.food >= 20) aiTrain(o, st, E_HUSSAR);
+                 && hus < husCap && aiAfford(o, E_HUSSAR)) aiTrain(o, st, E_HUSSAR);
     }
     // Castles produce trebuchets — siege specialists, 1-2 max, only when sieging.
     bool wantTreb = (intel.playerCastles > 0 || intel.playerWalls > 8 || (intel.playerArmy >= 10));
     for (auto& cs : g.entities) {
         if (!cs.alive || cs.owner != o || cs.type != E_CASTLE || cs.underConstruction) continue;
         if (cs.producing != E_NONE) continue;
-        if (wantTreb && treb < 2 && p.gold >= 200 && p.wood >= 250 && p.food >= 40)
+        if (wantTreb && treb < 2 && aiAfford(o, E_TREBUCHET))
             aiTrain(o, cs, E_TREBUCHET);
     }
 }
@@ -876,7 +897,13 @@ static void aiCommandArmy(const AICtx& cx) {
     // Grace period before first attack. Threshold scales with game age —
     // then persona, season and hour of day bend it. A Raider prowls at
     // night; everyone digs in for winter; summer is campaign season.
-    const int graceTicks = (diff==2) ? 1500 : (diff==1) ? 2250 : 3200; // ~2/3/4.5 min
+    const int graceTicks = (diff==2) ? 2000 : (diff==1) ? 3000 : 4500; // ~2.7/4/6 min
+    // The sky this seat can see coming (forecastLead: church/tower/castle).
+    int lead = forecastLead(o);
+    int incoming = (lead > 0 && g.weatherTimer <= lead) ? g.nextWeather : -1;
+    // Nobody marches into a whiteout or a sandstorm — or out ahead of one.
+    bool badSky = g.weather == W_BLIZZARD || g.weather == W_SANDSTORM
+               || incoming == W_BLIZZARD || incoming == W_SANDSTORM;
     bool lateGame = g.tick > 12000;
     bool midGame  = g.tick > 6000;
     int attackThreshold = (g.tick < graceTicks) ? 999 : (lateGame ? 4 : (midGame ? 5 : 7)) + (2-diff)*2;
@@ -895,14 +922,25 @@ static void aiCommandArmy(const AICtx& cx) {
         // tighter on the sites if it's ours.
         if      (g.siteHoldOwner >= 0 && g.siteHoldOwner != o) attackThreshold -= 2;
         else if (g.siteHoldOwner == o)                          attackThreshold += 2;
+        // Free-for-all: with several rivals alive, a lone early push just
+        // feeds a third party. Wait for a bigger stack (+1 per extra rival,
+        // up to +3) — otherwise three AIs pile on one neighbour at minute 4.
+        int rivals = 0;
+        for (int q = 0; q < MAX_PLAYERS; q++) if (q != o && g.players[q].alive) rivals++;
+        attackThreshold += std::min(3, std::max(0, rivals - 1));
+        // Weather (P4): drought is siege weather (fire spreads); wet weather
+        // soaks the bowstrings and douses fire arrows — wait it out. A seat
+        // with a church/tower reads the incoming front too.
+        if (g.drought) attackThreshold -= 1;
+        if (weatherWet() || incoming == W_RAIN || incoming == W_STORM) attackThreshold += 1;
         attackThreshold = std::max(3, attackThreshold);
     }
 
-    if (idleArmy >= attackThreshold && p.aiWaveCd == 0 && anchor) {
+    if (idleArmy >= attackThreshold && p.aiWaveCd == 0 && anchor && !badSky) {
         int tid    = aiPickTarget(o, anchor);
         int siegeId = aiPickSiegeTarget(o, anchor);
         // Fallback: march on known enemy HQ.
-        if (tid < 0 && intel.playerTH) tid = intel.playerTH->id;
+        if (tid < 0 && intel.playerTH && !aiShielded(intel.playerTH->owner)) tid = intel.playerTH->id;
         if (tid >= 0) {
             // Send the whole idle pool — anything that survived a previous wave is
             // already at the enemy base. Keep no home guard from the idle stack;
@@ -923,7 +961,11 @@ static void aiCommandArmy(const AICtx& cx) {
     // Stockyards get robbed (CMD_RAID hauls the piles home); otherwise the
     // squad harasses scouted gatherers and farms. Raiders do this constantly,
     // Builders now and then, Warlords barely bother. Autumn sharpens everyone.
-    if (p.aiRaidCd > 0) p.aiRaidCd--;
+    // Plunderers love cover: fog and night run the raid clock double-time
+    // (Raiders treble) — the squad slips out while the lookouts are blind.
+    bool cover = g.weather == W_FOG || isNight();
+    int raidStep = !cover ? 1 : (p.aiPersona == 1) ? 3 : 2;
+    p.aiRaidCd = std::max(0, p.aiRaidCd - raidStep);
     if (g.tick >= graceTicks/2 && p.aiRaidCd == 0) {
         int interval = (p.aiPersona == 1) ? 45 : (p.aiPersona == 2) ? 110 : 160;
         if (getSeason() == AUTUMN) interval = interval * 2 / 3;
@@ -949,7 +991,8 @@ static void aiCommandArmy(const AICtx& cx) {
                 int d = mdist(squad[0]->x, squad[0]->y, e.x, e.y);
                 if (e.type == E_STOCKYARD && !e.underConstruction
                     && (e.storeGold + e.storeWood + depotFoodSum(e)) > 40 && d < yD) { yD = d; yard = &e; }
-                if ((e.type == E_PEASANT || e.type == E_FARM || e.type == E_MILL) && d < pD) { pD = d; prey = &e; }
+                if ((e.type == E_PEASANT || e.type == E_FARM || e.type == E_MILL) && d < pD
+                    && !aiShielded(e.owner)) { pD = d; prey = &e; }
             }
             if (getenv("REALM_AI_DEBUG"))
                 fprintf(stderr, "[ai%d] raid targets t=%d yard=%d prey=%d\n", o, g.tick, yard?yard->id:-1, prey?prey->id:-1);
@@ -967,18 +1010,22 @@ static void aiCommandArmy(const AICtx& cx) {
         }
     }
 
-    // === DEFENSE: counter any enemy that strolls near our base ===
+    // === DEFENSE: counter any enemy UNIT that strolls near our base ===
+    // Units only, and a plain attack (no attack-move): with 8 seats the
+    // neighbours' houses sit inside the 22-tile alarm ring, and treating
+    // them as intruders sent the "defenders" on attack-move into the next
+    // town — two militia razed a Hamlet's hall inside a minute.
     for (auto& base : g.entities) {
         if (!base.alive || base.owner != o) continue;
         if (base.type != E_TOWNHALL && base.type != E_CASTLE) continue;
         for (auto& en : g.entities) {
             if (!en.alive || en.owner == o || en.owner == OWNER_NATURE) continue;
-            if (en.state == S_GARRISONED) continue;
+            if (en.state == S_GARRISONED || !isUnit(en.type)) continue;
             if (dist(en.x, en.y, base.x, base.y) < 22) {
                 for (auto& d : g.entities) {
                     if (!d.alive || d.owner != o) continue;
                     if (!isUnit(d.type) || d.type == E_PEASANT || d.type == E_FISHING_BOAT) continue;
-                    if (d.state == S_IDLE) aiAttackCmd(o, d, en.id, true);
+                    if (d.state == S_IDLE) aiAttackCmd(o, d, en.id, false);
                 }
                 break;
             }
@@ -999,13 +1046,15 @@ static void aiCommandArmy(const AICtx& cx) {
             if (d < bestD) { bestD = d; guard = &u; }
         }
         // Find the attacker closest to this worker.
+        // (Units or a tower — a neighbour's farm next to the woodline isn't a threat.)
         Entity* threat = nullptr; int threatD = 99999;
         for (auto& en : g.entities) {
             if (!en.alive || en.owner == o || en.owner == OWNER_NATURE) continue;
+            if (!isUnit(en.type) && en.type != E_TOWER) continue;
             int d = mdist(en.x, en.y, worker.x, worker.y);
             if (d < threatD) { threatD = d; threat = &en; }
         }
-        if (guard && threat) aiAttackCmd(o, *guard, threat->id, true);
+        if (guard && threat) aiAttackCmd(o, *guard, threat->id, false);
         break; // one escort response per AI tick
     }
 
@@ -1066,6 +1115,34 @@ static void aiScoutMission(const AICtx& cx) {
     if (bx >= 0) aiMove(o, *rider, bx, by);
 }
 
+// Weather (review P4): a burning building gets a bucket line — up to three
+// of the nearest working peasants drop what they're doing and stand by it
+// (weather.cpp tickFire douses per peasant within two tiles).
+static void aiFightFires(int o) {
+    for (auto& b : g.entities) {
+        if (!b.alive || b.owner != o || b.burnTicks <= 0 || !isBuilding(b.type)) continue;
+        int crew = 0;
+        for (auto& u : g.entities)
+            if (u.alive && u.owner == o && u.type == E_PEASANT && u.state == S_BUILDING && u.targetId == b.id) crew++;
+        std::vector<int> tried;
+        while (crew < 3) {
+            Entity* best = nullptr; int bestD = 30;   // only peasants within reach
+            for (auto& u : g.entities) {
+                if (!u.alive || u.owner != o || u.type != E_PEASANT) continue;
+                if (u.state != S_IDLE && u.state != S_GATHERING && u.state != S_MOVING) continue;
+                if (std::find(tried.begin(), tried.end(), u.id) != tried.end()) continue;
+                int d = distToBuilding(u.x, u.y, b);
+                if (d < bestD || (d == bestD && best && u.id < best->id)) { bestD = d; best = &u; }
+            }
+            if (!best) break;
+            tried.push_back(best->id);
+            Command c; c.type = CMD_HELP; c.target = b.id; c.units.push_back(best->id);
+            aiCmd(c, o);
+            if (best->state == S_BUILDING && best->targetId == b.id) crew++;
+        }
+    }
+}
+
 static void tickAIForOwner(int o) {
     const int diff = g.difficulty;
     AICtx cx;
@@ -1079,6 +1156,7 @@ static void tickAIForOwner(int o) {
     cx.intel = aiScout(o);
     aiGather(o);
     aiRebalanceGather(o);
+    aiFightFires(o);
 
     // Caps scale with what opponents have fielded — match and exceed.
     int peasCap = std::max(12, cx.intel.playerPeasants + 4);

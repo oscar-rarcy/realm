@@ -161,8 +161,10 @@ int damageVs(EntityType attacker, EntityType target, int rawDmg, int targetOwner
     // Walls and gates require siege to breach — swords bounce off stone.
     if ((target==E_WALL||target==E_GATE) && !isSiege(attacker)) return 0;
     // Braced spears gut warhorses. Flat bonus on top of the Thrust multiplier
-    // so 2 Spearmen (80g) still reliably beat 1 Knight (120g).
+    // so 2 Spearmen (70g 40w) still reliably beat 1 Knight (110g 20w 40f).
     if (attacker==E_SPEARMAN && (target==E_KNIGHT||target==E_HUSSAR)) rawDmg += 8;
+    // Crossbow bolts punch plate: the knight answer, alongside the pike.
+    if (attacker==E_CROSSBOWMAN && armorClassOf(target)==ARM_ARMORED) rawDmg += 3;
     // Buildings keep bespoke siege multipliers — the table covers field combat.
     if (isBuilding(target)) {
         int b;
@@ -203,12 +205,16 @@ int unitRange(const Entity& e) {
     return rng;
 }
 
-Entity* findNearestEnemy(Entity& e, int range) {
+Entity* findNearestEnemy(Entity& e, int range, bool threatsOnly) {
     Entity* best = nullptr; int bestD = range + 1;
     bool concealing = isConcealing();
     for (auto& o : g.entities) {
         if (!o.alive || o.owner == e.owner) continue;
         if (o.state == S_GARRISONED) continue;
+        // Idle soldiers answer threats — units and armed buildings — but
+        // don't start demolishing a town on their own: a scout parked by an
+        // enemy hamlet used to raze its hall unbidden. Order it, or attack-move.
+        if (threatsOnly && isBuilding(o.type) && STATS[o.type].atk <= 0) continue;
         // Non-nature units ignore livestock/game (deer/sheep/boar) but DO fight
         // back against predators — wolves and bears are fair auto-attack targets.
         if (e.owner != OWNER_NATURE && o.owner == OWNER_NATURE
@@ -719,8 +725,10 @@ void orderHelp(Entity& e, int buildingId) {
     if (e.type != E_PEASANT) return;
     Entity* bld = findEntity(buildingId);
     if (!bld || !bld->alive) return;
-    // Allow tending a completed farm; otherwise only work on buildings under construction
-    if (!bld->underConstruction && bld->type != E_FARM) return;
+    // Allow tending a completed farm or fighting a fire (peasants beside a
+    // burning building form a bucket line — weather.cpp tickFire); otherwise
+    // only work on buildings under construction.
+    if (!bld->underConstruction && bld->type != E_FARM && bld->burnTicks == 0) return;
     e.state = S_BUILDING; e.targetId = buildingId;
     e.targetX = bld->x; e.targetY = bld->y;
     // A finished field is tended from INSIDE the square — head for the

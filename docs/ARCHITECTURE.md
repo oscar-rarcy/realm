@@ -86,6 +86,9 @@ walk them), set its starting value in `resetMatchState`, and bump
 
 ## Testing map
 
+- `tools/sweep.sh <dir>` + `tools/sweep_analyze.py <dir>` — 56 all-AI
+  matches for balance/pacing numbers (~3 min on 10 cores); `tools/cost_model.py`
+  for unit matchups. Re-run after touching costs, AI or pacing.
 - `make check` — determinism + raid pipeline + farm pipeline + save/load
   round-trip (`--test-save`: save mid-match, reload, replay 2500 ticks —
   hashes must match). Run after everything.

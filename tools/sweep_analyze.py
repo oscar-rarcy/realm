@@ -30,6 +30,13 @@ for n in sorted(set(r['ais'] for r in rows)):
     print(f"  eliminated seats {len(deaths)}/{len(S)}; died still in Hamlet: {sum(1 for s in deaths if s['era']=='Hamlet')}; first death median {fmt(st.median(min(s['died'] for s in r['seats'] if s['died']) for r in R if any(s['died'] for s in r['seats'])))}")
     early=[s['died'] for s in deaths if s['died']<12000]
     print(f"  eliminated inside year 1: {len(early)}")
+    hp=sum(1 for s in deaths if s['era']=='Hamlet')
+    print(f"  share of eliminations still in Hamlet: {100*hp//max(1,len(deaths))}%")
+    # Did the match live to see its first winter? (set WINTER_TICK if the
+    # campaign doesn't start at the beginning of spring)
+    wtick=int(os.environ.get('WINTER_TICK','9000'))
+    sw=sum(1 for r in R if r['wt']==0 or r['wt']>=wtick)
+    print(f"  matches that reached the first winter ({fmt(wtick)}): {sw}/{len(R)}")
     # wins by civ / persona
     from collections import Counter
     wc=Counter(); pc=Counter(); cc=Counter(); pp=Counter()

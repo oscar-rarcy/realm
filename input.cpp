@@ -91,6 +91,10 @@ static void cmdAtTileSingle(Entity* sel, int x, int y) {
     if (tgt && tgt->alive && tgt->owner == g.localPlayer && tgt->underConstruction && sel->type == E_PEASANT) {
         pushCmd(CMD_HELP, {sel->id}, 0, 0, tgt->id); setStatus("Helping build..."); return;
     }
+    // Your building is on fire: the peasant joins the bucket line.
+    if (tgt && tgt->alive && tgt->owner == g.localPlayer && tgt->burnTicks > 0 && sel->type == E_PEASANT) {
+        pushCmd(CMD_HELP, {sel->id}, 0, 0, tgt->id); setStatus("Fighting the fire!"); return;
+    }
     // Derelict village house: repair it to claim it.
     if (tgt && tgt->alive && tgt->owner == OWNER_NATURE && tgt->type == E_HOUSE
         && tgt->underConstruction && sel->type == E_PEASANT) {
@@ -149,6 +153,20 @@ static void cmdAtTileSingle(Entity* sel, int x, int y) {
 static void cmdAtTileGroup(int x, int y) {
     Entity* tgt = entityAt(x, y);
     bool visible = g.map[y][x].visible[g.localPlayer];
+    // Right-click your burning building: every selected peasant joins the
+    // bucket line; soldiers just move there.
+    if (tgt && tgt->alive && tgt->owner == g.localPlayer && tgt->burnTicks > 0) {
+        std::vector<int> troops; int crew = 0;
+        for (int id : selectedUnitIds()) {
+            Entity* u = findEntity(id);
+            if (!u) continue;
+            if (u->type == E_PEASANT) { pushCmd(CMD_HELP, {id}, 0, 0, tgt->id); crew++; }
+            else troops.push_back(id);
+        }
+        if (!troops.empty()) pushCmd(CMD_MOVE, std::move(troops), x, y);
+        if (crew) { setStatus("Fighting the fire!"); return; }
+        if (!troops.empty()) return;
+    }
     if (tgt && tgt->alive
         && (tgt->owner == g.localPlayer || (isClaimable(tgt->type) && tgt->owner == OWNER_NATURE))
         && !tgt->underConstruction && canGarrisonIn(tgt->type)) {

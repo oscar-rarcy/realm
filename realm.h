@@ -33,6 +33,10 @@ const int GATHER_RATE  = 8;
 const int GATHER_TICKS = 15;
 const int DAY_LENGTH   = 1500;
 const int SEASON_LENGTH= 3000;
+// The campaign opens in mid-summer (seasonPhase 0 = spring … 3 = winter):
+// first harvest at 2 min, first winter at 6 min — inside a typical match,
+// so the seasons decide games instead of arriving after them (review P1).
+const float CAMPAIGN_START = 1.5f;
 const int CARRY_MAX    = 20;
 const int WAGON_CAP    = 100;  // supply wagon hold — five peasant-loads per trip
 const int FARM_CAP     = 40;   // ripe grain a 2x2 field holds awaiting pickup
@@ -550,7 +554,7 @@ inline std::vector<std::pair<int,int>> findPathFor(Entity& e, int tx, int ty) {
 }
 
 // combat.cpp — orders / combat / garrison
-Entity* findNearestEnemy(Entity& e,int range);
+Entity* findNearestEnemy(Entity& e,int range,bool threatsOnly = false); // threatsOnly: skip unarmed buildings (idle aggro)
 void orderMove(Entity& e,int tx,int ty);
 void orderAttack(Entity& e,int tid);
 void orderGather(Entity& e,int tx,int ty);

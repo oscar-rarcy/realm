@@ -943,7 +943,7 @@ static void tickIdle(Entity& e) {
         // Melee units engage at 5 tiles; ranged at full fog radius — prevents
         // instant magnetic battles where everyone charges across the map.
         int aggroRange = isRanged(e.type) ? std::max(FOG_RADIUS, unitRange(e)+1) : 5;
-        Entity* en = findNearestEnemy(e, aggroRange);
+        Entity* en = findNearestEnemy(e, aggroRange, true);
         if (en) orderAttack(e, en->id);
     }
     // Boats auto-fish when idle — find a fish shoal, gather, return to dock.
@@ -1469,10 +1469,12 @@ static void tickBuilder(Entity& e) {
         }
         return;
     }
-    if (!bld->underConstruction) {
-        // The building just finished: send the builder straight to work if
-        // it raised a resource depot near a matching resource — lumber camp
-        // → wood, mining camp → gold, mill → nearby berries.
+    // A burning building: stand beside it (the bucket line douses by
+    // proximity) until the fire is out, then fall through to "finished".
+    if (!bld->underConstruction && bld->burnTicks == 0) {
+        // The building just finished (or its fire is out): send the builder
+        // straight to work if it raised a resource depot near a matching
+        // resource — lumber camp → wood, mining camp → gold, mill → berries.
         int bt = bld->type, ox = bld->x, oy = bld->y;
         bool tasked = (bt==E_LUMBER_CAMP) ? autoHarvestNear(e, ox, oy, 1, 12)
                     : (bt==E_MINING_CAMP) ? autoHarvestNear(e, ox, oy, 0, 12)

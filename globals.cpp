@@ -26,21 +26,25 @@ static double detSinD(double x) {
 float detSin(float a) { return (float)detSinD((double)a); }
 float detCos(float a) { return (float)detSinD((double)a + 1.57079632679489661923); }
 
+// Unit costs (review P2/P3, Dec 2026): every soldier now costs some wood
+// (shafts, shields, lances) so wood stops piling up; spearmen are a cheap
+// anti-cavalry pike, not the best generalist; crossbows reload faster.
+// Re-run tools/cost_model.py after any change here.
 const EntityStats STATS[] = {
     {"None",       ' ',   0, 0,0,0,0,  0,  0,  0, 1,1,  0,0, false},
     {"Peasant",    'p',  35, 3,1,3,8, 50,  0, 40, 1,1,  0,1, false},
-    {"Militia",    'm',  70, 8,1,3,6, 60,  0, 50, 1,1,  0,1, false},
-    {"Archer",     'a',  45, 6,5,3,7, 70,  0, 60, 1,1,  0,1, false},
-    {"Knight",     'k', 110,14,1,2,5,120,  0, 80, 1,1,  0,2, false},
-    {"Spearman",   'i',  55, 5,1,3,7, 40,  0, 50, 1,1,  0,1, false},
+    {"Militia",    'm',  70, 8,1,3,6, 50, 10, 50, 1,1,  0,1, false},
+    {"Archer",     'a',  45, 6,5,3,7, 50, 25, 60, 1,1,  0,1, false},
+    {"Knight",     'k', 110,14,1,2,5,110, 20, 80, 1,1,  0,2, false},
+    {"Spearman",   'i',  55, 5,1,3,7, 35, 20, 50, 1,1,  0,1, false},
     {"Catapult",   'c',  70,25,8,8,12,150, 40, 90, 1,1,  0,3, false},
     {"Trebuchet",  'q',  90,45,12,6,60,200,250,200, 1,1, 0,4, false},
     {"Fishing Boat",'b', 40, 0,0,5, 0, 80, 50, 60, 1,1,  0,1, false},
     {"Warship",    'V',  70, 9,5,4, 7,150, 80,100, 1,1,  0,3, false},
     {"Transport",  'F',  80, 0,0,5, 0, 80, 40, 70, 1,1,  0,2, false},
     {"Ram",        '-',  80,28,1,6, 9, 70, 80, 80, 1,1,  0,3, false},
-    {"Crossbowman",'x',  60, 9,4,3,12, 70, 30, 70, 1,1,  0,1, false},
-    {"Hussar",     'u',  80, 7,1,1, 6, 80,  0, 60, 1,1,  0,2, false},
+    {"Crossbowman",'x',  60, 9,4,3, 9, 55, 45, 70, 1,1,  0,1, false},
+    {"Hussar",     'u',  80, 7,1,1, 6, 70, 15, 60, 1,1,  0,2, false},
     {"Monk",       'n',  45, 0,0,3, 0, 60,  0, 60, 1,1,  0,1, false},
     {"Sapper",     'z',  50, 0,1,3, 0, 60, 20, 55, 1,1,  0,1, false},
     {"Wagon",      'g',  60, 0,0,5, 0, 40,  0, 50, 1,1,  0,1, false},
