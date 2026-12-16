@@ -218,6 +218,601 @@ static void selectNextIdlePeasant() {
     } else setStatus("No idle peasants");
 }
 
+// Outcome of a per-mode key handler: consumed the key, wants the cursor
+// clamped (moved it), or passes the key on to the normal-mode handling.
+enum InputResult { IN_DONE, IN_CLAMP, IN_PASS };
+
+// Save/Load overlay: pick a slot (arrows or click), then act on it.
+static InputResult inputSaveLoad(int ch) {
+    if (ch == 27 || ch=='p' || ch=='P') { g.mode = M_NORMAL; return IN_DONE; }
+    if (ch == KEY_UP   || ch=='k' || ch=='K') { g.saveSlotSel = (g.saveSlotSel + NUM_SAVE_SLOTS - 1) % NUM_SAVE_SLOTS; return IN_DONE; }
+    if (ch == KEY_DOWN || ch=='j' || ch=='J') { g.saveSlotSel = (g.saveSlotSel + 1) % NUM_SAVE_SLOTS; return IN_DONE; }
+    int slot = g.saveSlotSel + 1;
+    char path[64]; saveSlotPath(slot, path, sizeof(path));
+    if (ch=='s' || ch=='S') {
+        if (saveGame(path)) setStatus(std::string("Saved to slot ") + std::to_string(slot) + ".");
+        else                setStatus("Save failed! (disk full?)");
+        return IN_DONE;
+    }
+    if (ch=='d' || ch=='D') {
+        static int armedSlot = -1;
+        SaveSlotInfo info;
+        if (!peekSave(path, info)) { setStatus("Slot is already empty."); armedSlot = -1; return IN_DONE; }
+        if (armedSlot != g.saveSlotSel) {
+            armedSlot = g.saveSlotSel;
+            setStatus("Press D again to delete slot " + std::to_string(slot) + " forever.");
+            return IN_DONE;
+        }
+        remove(path); armedSlot = -1;
+        setStatus(std::string("Deleted slot ") + std::to_string(slot) + ".");
+        return IN_DONE;
+    }
+    if (ch=='\n' || ch=='\r' || ch==KEY_ENTER || ch=='l' || ch=='L') {
+        if (replayPlaying()) { setStatus("Can't load a save during replay playback."); return IN_DONE; }
+        SaveSlotInfo info;
+        if (!peekSave(path, info)) { setStatus("That slot is empty — nothing to load."); return IN_DONE; }
+        if (loadGame(path)) {
+            replayStopRecording();   // loaded state no longer reproduces from the seed
+            g.mode = M_NORMAL;
+            setStatus(std::string("Loaded slot ") + std::to_string(slot) + ".");
+        } else setStatus("Load failed — wrong version or corrupt.");
+        return IN_DONE;
+    }
+    if (ch == KEY_MOUSE) {
+        MEVENT me;
+        // CLICKS select a row. Bare position reports must not: the SDL
+        // shim synthesises one every 30ms, and hover-select let a parked
+        // pointer stomp every arrow-key change (the "arrows don't work
+        // in the save menu" bug).
+        if (getmouse(&me) == OK
+            && (me.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON1_RELEASED))
+            && g.slMenuRowH > 0
+            && me.x >= g.slMenuX && me.x < g.slMenuX + g.slMenuW) {
+            int row = (me.y - g.slMenuRowY0) / g.slMenuRowH;
+            if (row >= 0 && row < NUM_SAVE_SLOTS) g.saveSlotSel = row;  // click selects; Enter loads
+        }
+        return IN_DONE;
+    }
+    return IN_DONE;
+}
+
+// Build menu: pick what to build.
+static InputResult inputBuildSelect(int ch) {
+    Entity* sel = findEntity(g.selectedId);
+    if (!sel || sel->type != E_PEASANT) { g.mode = M_NORMAL; return IN_DONE; }
+    EntityType tb = E_NONE;
+    switch (ch) {
+    case 'h': case 'H': tb = E_HOUSE;      break;
+    case 'b': case 'B': tb = E_BARRACKS;   break;
+    case 's': case 'S': tb = E_STABLE;     break;
+    case 't': case 'T': tb = E_TOWER;      break;
+    case 'f': case 'F': tb = E_FARM;       break;
+    case 'w': case 'W': {
+        // Wall uses click-drag mode instead of point placement
+        Entity* sel2 = findEntity(g.selectedId);
+        if (sel2 && sel2->owner==g.localPlayer && sel2->type==E_PEASANT) {
+            g.buildPending = E_WALL;
+            g.mode = M_WALL_DRAG;
+            setStatus("Click and drag to draw wall line...");
+        }
+        return IN_DONE;
+    }
+    case 'a': case 'A': tb = E_BLACKSMITH; break;
+    case 'c': case 'C': tb = E_CHURCH;     break;
+    case 'm': case 'M': tb = E_MARKET;     break;
+    case 'k': case 'K': tb = E_CASTLE;      break;
+    case 'l': case 'L': tb = E_LUMBER_CAMP; break;
+    case 'n': case 'N': tb = E_MINING_CAMP; break;
+    case 'i': case 'I': tb = E_MILL;        break;
+    case 'g': case 'G': tb = E_GATE;        break;
+    case 'd': case 'D': tb = E_DOCK;        break;
+    case 'r': case 'R': tb = E_BRIDGE;      break;
+    case 'y': case 'Y': tb = E_GRANARY;     break;
+    case 'v': case 'V': tb = E_TAVERN;      break;
+    case 'o': case 'O': tb = E_WELL;        break;
+    case 'e': case 'E': tb = E_MANOR;       break;
+    case 'u': case 'U': tb = E_STONEMASON;  break;
+    case 'z': case 'Z': tb = E_STOCKYARD;   break;
+    case 27: g.mode = M_NORMAL; return IN_DONE;
+    default: return IN_DONE;
+    }
+    if (tb != E_NONE) {
+        // Two-step placement: pick the type, then move the cursor with a
+        // footprint preview and Enter to commit. Wall handled separately above.
+        g.buildPending = tb;
+        g.mode = M_BUILD_PLACE;
+        setStatus(std::string("Place ") + STATS[tb].name + " — arrows/mouse to position, Enter to build, Esc to cancel");
+    }
+    return IN_DONE;
+}
+
+// Build placement: cursor moves freely with a ghost footprint.
+static InputResult inputBuildPlace(int ch) {
+    Entity* sel = findEntity(g.selectedId);
+    if (!sel || sel->type != E_PEASANT || sel->owner != g.localPlayer) {
+        g.mode = M_NORMAL; g.buildPending = E_NONE; return IN_DONE;
+    }
+    if (ch == 27) {
+        g.mode = M_NORMAL; g.buildPending = E_NONE;
+        setStatus("Build cancelled."); return IN_DONE;
+    }
+    if (ch == KEY_UP)    { g.cursorY--; return IN_CLAMP; }
+    if (ch == KEY_DOWN)  { g.cursorY++; return IN_CLAMP; }
+    if (ch == KEY_LEFT)  { g.cursorX--; return IN_CLAMP; }
+    if (ch == KEY_RIGHT) { g.cursorX++; return IN_CLAMP; }
+    if (ch == ' ' || ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
+        // Emit the build command; the tick validates cost/placement and
+        // sets any failure status. Either way, exit place mode.
+        pushCmd(CMD_BUILD, {sel->id}, g.cursorX, g.cursorY, -1, g.buildPending);
+        g.mode = M_NORMAL; g.buildPending = E_NONE;
+        return IN_DONE;
+    }
+    if (ch == KEY_MOUSE) {
+        MEVENT me;
+        if (getmouse(&me) != OK) return IN_CLAMP;
+        int tileW = 1;
+        int mapSY = me.y - 2;
+        int mapSX = me.x / tileW;
+        int mapX  = g.viewX + mapSX;
+        int mapY  = g.viewY + mapSY;
+        bool inMap = (mapSY >= 0 && mapSY < g.viewH && g.viewW > 0 && me.x < g.viewW * tileW && inBounds(mapX, mapY));
+        if (inMap) { g.cursorX = mapX; g.cursorY = mapY; }
+        if (me.bstate & (BUTTON1_CLICKED | BUTTON1_RELEASED)) {
+            if (inMap) {
+                pushCmd(CMD_BUILD, {sel->id}, mapX, mapY, -1, g.buildPending);
+                // Hold Shift to lay down a chain of the same structure (e.g.
+                // a row of houses) without reopening the build menu each time.
+                if (me.bstate & BUTTON_SHIFT) {
+                    setStatus(std::string("Place another ") + STATS[g.buildPending].name
+                              + " — release Shift / right-click / Esc to stop");
+                } else {
+                    g.mode = M_NORMAL; g.buildPending = E_NONE;
+                }
+            }
+        } else if (me.bstate & (BUTTON3_CLICKED | BUTTON3_PRESSED)) {
+            g.mode = M_NORMAL; g.buildPending = E_NONE;
+            setStatus("Build cancelled.");
+        }
+        return IN_CLAMP;
+    }
+    return IN_DONE;
+}
+
+// Patrol target picker.
+static InputResult inputPatrolSet(int ch) {
+    if (ch == 27) { g.mode = M_NORMAL; setStatus("Patrol cancelled."); return IN_DONE; }
+    int tx = -1, ty = -1;
+    if (ch == KEY_UP)    { g.cursorY--; return IN_CLAMP; }
+    if (ch == KEY_DOWN)  { g.cursorY++; return IN_CLAMP; }
+    if (ch == KEY_LEFT)  { g.cursorX--; return IN_CLAMP; }
+    if (ch == KEY_RIGHT) { g.cursorX++; return IN_CLAMP; }
+    if (ch == ' ' || ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
+        tx = g.cursorX; ty = g.cursorY;
+    } else if (ch == KEY_MOUSE) {
+        MEVENT me;
+        if (getmouse(&me) != OK) return IN_CLAMP;
+        int tileW = 1;
+        int mapSY = me.y - 2;
+        int mapSX = me.x / tileW;
+        int mapX  = g.viewX + mapSX;
+        int mapY  = g.viewY + mapSY;
+        bool inMap = (mapSY >= 0 && mapSY < g.viewH && g.viewW > 0 && me.x < g.viewW * tileW && inBounds(mapX, mapY));
+        if (!inMap) return IN_CLAMP;
+        g.cursorX = mapX; g.cursorY = mapY;
+        if (me.bstate & (BUTTON1_CLICKED | BUTTON1_RELEASED | BUTTON3_CLICKED | BUTTON3_PRESSED)) {
+            tx = mapX; ty = mapY;
+        } else return IN_CLAMP;
+    } else return IN_DONE;
+
+    if (tx < 0 || ty < 0) return IN_CLAMP;
+    {
+        std::vector<int> ids = selectedUnitIds();
+        // Land units only — count for the status, the sim re-filters anyway.
+        int started = 0;
+        for (int id : ids) { Entity* u = findEntity(id); if (u && !isNaval(u->type) && !(u->x==tx && u->y==ty)) started++; }
+        pushCmd(CMD_PATROL, std::move(ids), tx, ty);
+        g.mode = M_NORMAL;
+        if (started > 0) setStatus(std::to_string(started) + " unit(s) on patrol");
+        else             setStatus("No valid units for patrol.");
+    }
+    return IN_DONE;
+}
+
+// Train menu.
+static InputResult inputTrainSelect(int ch) {
+    Entity* sel = findEntity(g.selectedId);
+    if (!sel) { g.mode = M_NORMAL; return IN_DONE; }
+    EntityType tt = E_NONE;
+    if      (sel->type == E_TOWNHALL) { if (ch=='p'||ch=='P') tt = E_PEASANT; }
+    else if (sel->type == E_BARRACKS) {
+        if (ch=='m'||ch=='M') tt = E_MILITIA;
+        else if (ch=='a'||ch=='A') tt = E_ARCHER;
+        else if (ch=='s'||ch=='S') tt = E_SPEARMAN;
+        else if (ch=='x'||ch=='X') tt = E_CROSSBOWMAN;
+        else if (ch=='p'||ch=='P') tt = E_SAPPER;
+        else if (ch=='c'||ch=='C') tt = E_CATAPULT;
+        else if (ch=='r'||ch=='R') tt = E_RAM;
+    }
+    else if (sel->type == E_STABLE) {
+        if      (ch=='k'||ch=='K') tt = E_KNIGHT;
+        else if (ch=='h'||ch=='H') tt = E_HUSSAR;
+    }
+    else if (sel->type == E_CHURCH) { if (ch=='m'||ch=='M') tt = E_MONK; }
+    else if (sel->type == E_MILL || sel->type == E_GRANARY) { if (ch=='w'||ch=='W') tt = E_WAGON; }
+    else if (sel->type == E_CASTLE) { if (ch=='t'||ch=='T') tt = E_TREBUCHET; }
+    else if (sel->type == E_DOCK)   {
+        if      (ch=='b'||ch=='B') tt = E_FISHING_BOAT;
+        else if (ch=='w'||ch=='W') tt = E_WARSHIP;
+        else if (ch=='t'||ch=='T') tt = E_TRANSPORT;
+    }
+    if (tt != E_NONE) { pushCmd(CMD_TRAIN, {}, 0, 0, sel->id, tt); g.mode = M_NORMAL; }
+    if (ch == 27) g.mode = M_NORMAL;
+    return IN_DONE;
+}
+
+// Wall drag: anchor, stretch, commit.
+static InputResult inputWallDrag(int ch) {
+    if (ch == 27) { g.mode = M_NORMAL; g.dragging = false; return IN_DONE; }
+    // Cursor movement — preview updates in render
+    if (ch == KEY_UP)    { g.cursorY--; return IN_CLAMP; }
+    if (ch == KEY_DOWN)  { g.cursorY++; return IN_CLAMP; }
+    if (ch == KEY_LEFT)  { g.cursorX--; return IN_CLAMP; }
+    if (ch == KEY_RIGHT) { g.cursorX++; return IN_CLAMP; }
+    // Space / Enter: set start (first press) or confirm placement (second press)
+    if (ch == ' ' || ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
+        if (!g.dragging) {
+            g.dragging = true;
+            g.wallDragX = g.cursorX; g.wallDragY = g.cursorY;
+            setStatus("Wall start set — move cursor then press Space/Enter to place");
+        } else {
+            Entity* sel = findEntity(g.selectedId);
+            if (sel && sel->alive && sel->owner==g.localPlayer && sel->type==E_PEASANT)
+                pushCmd(CMD_BUILD_WALL, {sel->id}, g.wallDragX, g.wallDragY,
+                        -1, 0, g.cursorX, g.cursorY);
+            g.dragging = false; g.mode = M_NORMAL;
+        }
+        return IN_CLAMP;
+    }
+    if (ch == KEY_MOUSE) {
+        MEVENT me;
+        if (getmouse(&me) != OK) return IN_CLAMP;
+        int tileW = 1;
+        int mapSY = me.y - 2;
+        int mapSX = me.x / tileW;
+        int mapX  = g.viewX + mapSX;
+        int mapY  = g.viewY + mapSY;
+        bool inMap = (mapSY>=0 && mapSY<g.viewH && g.viewW>0 && me.x<g.viewW*tileW && inBounds(mapX,mapY));
+        if (!inMap) return IN_CLAMP;
+        g.cursorX = mapX; g.cursorY = mapY;
+        if (me.bstate & BUTTON1_PRESSED) {
+            g.dragging = true;
+            g.wallDragX = mapX; g.wallDragY = mapY;
+        } else if (me.bstate & (BUTTON1_RELEASED | BUTTON1_CLICKED)) {
+            if (g.dragging || (me.bstate & BUTTON1_CLICKED)) {
+                Entity* sel = findEntity(g.selectedId);
+                if (sel && sel->alive && sel->owner==g.localPlayer && sel->type==E_PEASANT)
+                    pushCmd(CMD_BUILD_WALL, {sel->id}, g.wallDragX, g.wallDragY,
+                            -1, 0, mapX, mapY);
+            }
+            g.dragging = false;
+            g.mode = M_NORMAL;
+        }
+    }
+    return IN_CLAMP;
+}
+
+// Rally point: next click/Enter sets the selected building's rally.
+static InputResult inputRallySet(int ch) {
+    if (ch == 27) { g.mode = M_NORMAL; return IN_DONE; }
+    if (ch == KEY_UP)    { g.cursorY--; return IN_CLAMP; }
+    if (ch == KEY_DOWN)  { g.cursorY++; return IN_CLAMP; }
+    if (ch == KEY_LEFT)  { g.cursorX--; return IN_CLAMP; }
+    if (ch == KEY_RIGHT) { g.cursorX++; return IN_CLAMP; }
+    auto commit = [](int tx, int ty) {
+        Entity* sel = findEntity(g.selectedId);
+        if (sel && sel->alive && sel->owner == g.localPlayer)
+            pushCmd(CMD_RALLY, {}, tx, ty, sel->id);
+        g.mode = M_NORMAL;
+    };
+    if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) { commit(g.cursorX, g.cursorY); return IN_CLAMP; }
+    if (ch == KEY_MOUSE) {
+        MEVENT me; if (getmouse(&me) != OK) return IN_CLAMP;
+        int tileW = 1;
+        int mapSY = me.y - 2;
+        int mapSX = me.x / tileW;
+        int mapX = g.viewX + mapSX, mapY = g.viewY + mapSY;
+        if (mapSY >= 0 && mapSY < g.viewH && g.viewW > 0 && me.x < g.viewW * tileW && inBounds(mapX, mapY)) {
+            g.cursorX = mapX; g.cursorY = mapY;
+            if (me.bstate & (BUTTON1_CLICKED | BUTTON1_RELEASED | BUTTON3_CLICKED)) commit(mapX, mapY);
+        }
+    }
+    return IN_CLAMP;
+}
+
+// Attack-move target selection.
+static InputResult inputAttackMove(int ch) {
+    if (ch == 27) { g.mode = M_NORMAL; return IN_DONE; }
+    if (ch == KEY_UP)    { g.cursorY--; return IN_CLAMP; }
+    if (ch == KEY_DOWN)  { g.cursorY++; return IN_CLAMP; }
+    if (ch == KEY_LEFT)  { g.cursorX--; return IN_CLAMP; }
+    if (ch == KEY_RIGHT) { g.cursorX++; return IN_CLAMP; }
+    auto commit = [](int tx, int ty) {
+        std::vector<int> ids = selectedUnitIds();
+        if (!ids.empty()) {
+            bool group = ids.size() > 1;
+            pushCmd(CMD_ATTACK_MOVE, std::move(ids), tx, ty);
+            if (!group) setStatus("Attack-moving.");
+        }
+        g.mode = M_NORMAL;
+    };
+    if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) { commit(g.cursorX, g.cursorY); return IN_CLAMP; }
+    if (ch == KEY_MOUSE) {
+        MEVENT me; if (getmouse(&me) != OK) return IN_CLAMP;
+        int tileW = 1;
+        int mapSY = me.y - 2;
+        int mapSX = me.x / tileW;
+        int mapX = g.viewX + mapSX, mapY = g.viewY + mapSY;
+        if (mapSY >= 0 && mapSY < g.viewH && me.x < g.viewW * tileW && inBounds(mapX, mapY)) {
+            g.cursorX = mapX; g.cursorY = mapY;
+            if (me.bstate & (BUTTON1_CLICKED | BUTTON1_RELEASED | BUTTON3_CLICKED)) commit(mapX, mapY);
+        }
+    }
+    return IN_CLAMP;
+}
+
+// Market trade menu (markets and claimed trading posts).
+static InputResult inputMarketTrade(int ch) {
+    if (ch == 27) { g.mode = M_NORMAL; return IN_DONE; }
+    Entity* mkt = findEntity(g.selectedId);
+    if (!mkt || (mkt->type != E_MARKET && mkt->type != E_TRADING_POST)
+        || mkt->underConstruction) { g.mode = M_NORMAL; return IN_DONE; }
+    // Rates + statuses live in the CMD_TRADE table in commands.cpp.
+    int tradeIdx = -1;
+    if      (ch == 'g' || ch == 'G') tradeIdx = 0;
+    else if (ch == 'w' || ch == 'W') tradeIdx = 1;
+    else if (ch == 'f' || ch == 'F') tradeIdx = 2;
+    else if (ch == 'v' || ch == 'V') tradeIdx = 3;
+    if (tradeIdx >= 0) pushCmd(CMD_TRADE, {}, 0, 0, mkt->id, tradeIdx);
+    return IN_DONE;
+}
+
+// Research menu — keys come from the shared table (commands.cpp).
+static InputResult inputResearchSelect(int ch) {
+    if (ch == 27) { g.mode = M_NORMAL; return IN_DONE; }
+    Entity* bs = findEntity(g.selectedId);
+    if (!bs || bs->underConstruction) { g.mode = M_NORMAL; return IN_DONE; }
+    int nRes = 0; const ResearchDef* tbl = researchTable(nRes);
+    for (int i = 0; i < nRes; i++) {
+        if (tbl[i].building != bs->type) continue;
+        if (toupper(ch) != tbl[i].key) continue;
+        pushCmd(CMD_RESEARCH, {}, 0, 0, bs->id, tbl[i].bit);
+        g.mode = M_NORMAL;
+        return IN_DONE;
+    }
+    return IN_DONE;
+}
+
+// Mouse: clicks, drags, the minimap, the idle button, right-click orders.
+static void handleMouse() {
+    MEVENT me;
+    if (getmouse(&me) != OK) return;
+    int tileW = 1;
+    int mapSY = me.y - 2;
+    int mapSX = me.x / tileW;
+    int mapX  = g.viewX + mapSX;
+    int mapY  = g.viewY + mapSY;
+    // Top-bar Idle button: click jumps to the next idle peasant.
+    if (me.y == 0 && g.idleBtnX >= 0
+        && me.x >= g.idleBtnX && me.x < g.idleBtnX + g.idleBtnW
+        && (me.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED))) {
+        selectNextIdlePeasant();
+        return;
+    }
+    // Minimap click → jump viewport; click-and-drag scrubs it (AoE-style).
+    // Minimap sits at panelX+1..+mmW, mmY..+mmH.
+    {
+        static bool mmScrub = false;
+        bool wasScrub = mmScrub;
+        if (me.bstate & BUTTON1_RELEASED) mmScrub = false;
+        int maxY2, maxX2; getmaxyx(stdscr, maxY2, maxX2); (void)maxY2;
+        int panelW = 24, panelX = maxX2 - panelW;
+        int mmX = panelX + 1, mmY = 1, mmW = panelW - 2;
+        int mmH = std::min(g.viewH/3, 14);
+        if (me.x >= mmX && me.x < mmX+mmW && me.y >= mmY && me.y < mmY+mmH) {
+            bool buttoned = me.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON1_RELEASED
+                                      | BUTTON3_CLICKED | BUTTON3_PRESSED);
+            if (me.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED)) mmScrub = true;
+            if (buttoned || (wasScrub && (me.bstate & REPORT_MOUSE_POSITION))) {
+                int mx = (me.x - mmX) * MAP_W / mmW;
+                int my = (me.y - mmY) * MAP_H / mmH;
+                g.viewX = std::max(0, std::min(mx - g.viewW/2, MAP_W - g.viewW));
+                g.viewY = std::max(0, std::min(my - g.viewH/2, MAP_H - g.viewH));
+                g.cursorX = mx; g.cursorY = my;
+                g.dragging = false;
+            }
+            return;
+        }
+    }
+    bool clickEvt = (me.bstate & (BUTTON1_PRESSED|BUTTON1_RELEASED|BUTTON1_CLICKED
+                                |BUTTON1_DOUBLE_CLICKED|BUTTON3_CLICKED|BUTTON3_PRESSED)) != 0;
+
+    // Edge scrolling: pointer against the WINDOW border pans the viewport.
+    // Runs before the in-map check so the bottom bars / HUD edges scroll too.
+    // Time-throttled to one tile per ~70ms regardless of event rate —
+    // trackpads stream motion events at device rate, and the old
+    // step-per-event logic scrolled 30+ tiles/sec the instant the pointer
+    // brushed the margin (the map flew, the cursor tile looked possessed).
+    // The shim feeds synthetic position reports while the pointer parks at
+    // an edge, so scrolling continues without wiggling.
+    // A PARKED pointer must never move the world: the SDL shim streams
+    // synthetic position reports every 30ms, and edge-scroll driven by
+    // those made the view (and with it the hover cursor) crawl downward
+    // for anyone who left the mouse resting near a window edge. Scroll
+    // only when the pointer has actually MOVED since the last event.
+    static int lastPixX = -9999, lastPixY = -9999;
+    bool pointerMoved = (me.x != lastPixX || me.y != lastPixY);
+    lastPixX = me.x; lastPixY = me.y;
+    if (!clickEvt && pointerMoved) {
+        int maxY2, maxX2; getmaxyx(stdscr, maxY2, maxX2);
+        static std::chrono::steady_clock::time_point lastEdgeScroll{};
+        auto nowT = std::chrono::steady_clock::now();
+        if (nowT - lastEdgeScroll >= std::chrono::milliseconds(70)) {
+            int dx = 0, dy = 0;
+            if (me.x <= 1)              dx = -1;
+            else if (me.x >= maxX2 - 2) dx =  1;
+            if (me.y <= 1)              dy = -1;
+            else if (me.y >= maxY2 - 2) dy =  1;
+            if (dx || dy) {
+                lastEdgeScroll = nowT;
+                g.viewX = std::max(0, std::min(g.viewX + dx, MAP_W - g.viewW));
+                g.viewY = std::max(0, std::min(g.viewY + dy, MAP_H - g.viewH));
+                // The view just moved: re-derive the map tile under the
+                // pointer or the cursor gets pinned with stale view coords.
+                mapX = g.viewX + mapSX;
+                mapY = g.viewY + mapSY;
+            }
+        }
+    }
+
+    // In-map = inside the VISIBLE viewport. mapSY < viewH matters: without
+    // it, hovering the bottom status/hotkey bars counted as map (mapY was
+    // still inBounds) and dragged the cursor to tiles below the screen.
+    bool inMap = (mapSY >= 0 && mapSY < g.viewH && g.viewW > 0
+                  && me.x < g.viewW * tileW && inBounds(mapX, mapY));
+    if (!inMap) { g.dragging = false; return; }
+
+    // Hover-track the cursor, but only when the mouse crossed into a new
+    // SCREEN cell. Tracking map cells was the second half of the drift
+    // bug: whenever the view scrolled under a stationary pointer, the
+    // pointer's map tile changed and the cursor got yanked to it —
+    // walking the cursor across the map one scroll-step at a time.
+    static int lastSx = -9999, lastSy = -9999;
+    if (clickEvt || mapSX != lastSx || mapSY != lastSy) {
+        g.cursorX = mapX; g.cursorY = mapY;
+        lastSx = mapSX; lastSy = mapSY;
+    }
+
+    if (me.bstate & BUTTON1_DOUBLE_CLICKED) {
+        // Select all of clicked unit type within the current viewport.
+        Entity* ent = entityAtOwner(mapX, mapY, g.localPlayer);
+        if (ent && isUnit(ent->type)) {
+            EntityType t = ent->type;
+            g.selectedIds.clear(); g.selectedId = -1;
+            for (auto& e : g.entities) {
+                if (!e.alive || e.owner != g.localPlayer || e.type != t) continue;
+                if (e.state == S_GARRISONED) continue;
+                if (e.x < g.viewX || e.x >= g.viewX+g.viewW) continue;
+                if (e.y < g.viewY || e.y >= g.viewY+g.viewH) continue;
+                g.selectedIds.push_back(e.id);
+                if (g.selectedId < 0) g.selectedId = e.id;
+            }
+            setStatus(std::to_string(g.selectedIds.size()) + " " + STATS[t].name + "s selected");
+        }
+        g.dragging = false;
+        return;
+    }
+    bool shift = (me.bstate & BUTTON_SHIFT) != 0;
+
+    // Shared logic for non-drag clicks: shift toggles membership, plain click replaces.
+    auto handleClick = [&](){
+        Entity* ent = entityAtOwner(mapX, mapY, g.localPlayer);
+        if (shift && ent && isUnit(ent->type)) {
+            if (selectionContains(ent->id)) { removeFromSelection(ent->id); setStatus("Removed from selection"); }
+            else                            { addToSelection(ent->id);      setStatus("Added to selection"); }
+            return;
+        }
+        if (ent) {
+            g.selectedId = ent->id; g.selectedIds.clear();
+            setStatus(std::string("Selected: ") + STATS[ent->type].name);
+        } else {
+            Entity* any = entityAt(mapX, mapY);
+            if (any && any->alive && g.map[mapY][mapX].visible[g.localPlayer]) {
+                g.selectedId = any->id; g.selectedIds.clear();
+                setStatus(std::string(any->owner==OWNER_NATURE?"Animal: ":"Enemy ") + STATS[any->type].name);
+            } else { g.selectedId = -1; g.selectedIds.clear(); }
+        }
+    };
+
+    // Drag-box commit: shift unions with current selection; otherwise replaces.
+    // When the box would pull in both military and peasants, peasants are dropped
+    // (unless shift held) so dragging across your base doesn't yank workers off jobs.
+    auto handleDragBox = [&](int x0, int y0, int x1, int y1){
+        std::vector<int> hits;
+        bool sawMilitary = false, sawPeasant = false;
+        for (auto& e : g.entities) {
+            if (!e.alive || e.owner != g.localPlayer || !isUnit(e.type)) continue;
+            if (e.state == S_GARRISONED) continue;
+            if (e.x < x0 || e.x > x1 || e.y < y0 || e.y > y1) continue;
+            if (e.type == E_PEASANT) sawPeasant = true; else sawMilitary = true;
+            hits.push_back(e.id);
+        }
+        bool filterPeasants = (!shift && sawMilitary && sawPeasant);
+        if (!shift) { g.selectedIds.clear(); g.selectedId = -1; }
+        for (int id : hits) {
+            Entity* e = findEntity(id);
+            if (!e) continue;
+            if (filterPeasants && e->type == E_PEASANT) continue;
+            addToSelection(id);
+        }
+        int n = (int)g.selectedIds.size();
+        if (n == 0 && g.selectedId >= 0) n = 1;
+        if (n > 0) setStatus(std::to_string(n) + " units selected");
+    };
+
+    if (me.bstate & BUTTON1_PRESSED) {
+        // Start of left-button drag/click
+        g.dragging    = true;
+        g.dragStartX  = mapX;
+        g.dragStartY  = mapY;
+    }
+    else if (me.bstate & BUTTON1_RELEASED) {
+        if (g.dragging) {
+            g.dragging = false;
+            bool moved = (std::abs(mapX - g.dragStartX) + std::abs(mapY - g.dragStartY)) > 1;
+            if (moved) {
+                int x0 = std::min(g.dragStartX, mapX), x1 = std::max(g.dragStartX, mapX);
+                int y0 = std::min(g.dragStartY, mapY), y1 = std::max(g.dragStartY, mapY);
+                handleDragBox(x0, y0, x1, y1);
+            } else {
+                handleClick();
+            }
+        }
+    }
+    else if (me.bstate & BUTTON1_CLICKED) {
+        // Terminals that report CLICKED instead of PRESSED+RELEASED
+        g.dragging = false;
+        handleClick();
+    }
+    else if (me.bstate & (BUTTON3_CLICKED | BUTTON3_PRESSED)) {
+        // Right click: issue command at cursor position.
+        // Shift+RClick appends a waypoint to every selected unit's queue
+        // without disturbing their current order; a plain RClick clears any
+        // existing waypoints/patrol so the new command is honoured immediately.
+        g.dragging = false;
+        if (shift) {
+            // Shift+right-click on a selected building = set its rally point
+            // (drop it on a resource to auto-assign trained peasants to it);
+            // otherwise it queues a waypoint/gather order onto the units.
+            Entity* selB = findEntity(g.selectedId);
+            if (selB && selB->owner == g.localPlayer && isBuilding(selB->type)
+                    && !selB->underConstruction && g.selectedIds.size() <= 1) {
+                pushCmd(CMD_RALLY, {}, mapX, mapY, selB->id);   // status on apply
+            } else {
+                std::vector<int> ids = selectedUnitIds();
+                if (!ids.empty()) {
+                    setStatus("Queued (" + std::to_string(ids.size()) + " units)");
+                    pushCmd(CMD_WAYPOINT, std::move(ids), mapX, mapY);
+                }
+            }
+        } else {
+            // Plain right-click: the applied command clears waypoints/patrol.
+            if (g.selectedIds.size() > 1) cmdAtTileGroup(mapX, mapY);
+            else                          cmdAtTileSingle(findEntity(g.selectedId), mapX, mapY);
+        }
+    }
+    // All other events (pure movement): cursor already updated above
+}
+
 void handleInput(int ch) {
     if (ch == ERR) return;
     // Network-match interruptions take the whole keyboard until resolved.
@@ -308,375 +903,55 @@ void handleInput(int ch) {
 
     // Visual Save/Load menu: pick a slot (arrows or click), then act on it.
     if (g.mode == M_SAVELOAD) {
-        if (ch == 27 || ch=='p' || ch=='P') { g.mode = M_NORMAL; return; }
-        if (ch == KEY_UP   || ch=='k' || ch=='K') { g.saveSlotSel = (g.saveSlotSel + NUM_SAVE_SLOTS - 1) % NUM_SAVE_SLOTS; return; }
-        if (ch == KEY_DOWN || ch=='j' || ch=='J') { g.saveSlotSel = (g.saveSlotSel + 1) % NUM_SAVE_SLOTS; return; }
-        int slot = g.saveSlotSel + 1;
-        char path[64]; saveSlotPath(slot, path, sizeof(path));
-        if (ch=='s' || ch=='S') {
-            if (saveGame(path)) setStatus(std::string("Saved to slot ") + std::to_string(slot) + ".");
-            else                setStatus("Save failed! (disk full?)");
-            return;
-        }
-        if (ch=='d' || ch=='D') {
-            static int armedSlot = -1;
-            SaveSlotInfo info;
-            if (!peekSave(path, info)) { setStatus("Slot is already empty."); armedSlot = -1; return; }
-            if (armedSlot != g.saveSlotSel) {
-                armedSlot = g.saveSlotSel;
-                setStatus("Press D again to delete slot " + std::to_string(slot) + " forever.");
-                return;
-            }
-            remove(path); armedSlot = -1;
-            setStatus(std::string("Deleted slot ") + std::to_string(slot) + ".");
-            return;
-        }
-        if (ch=='\n' || ch=='\r' || ch==KEY_ENTER || ch=='l' || ch=='L') {
-            if (replayPlaying()) { setStatus("Can't load a save during replay playback."); return; }
-            SaveSlotInfo info;
-            if (!peekSave(path, info)) { setStatus("That slot is empty — nothing to load."); return; }
-            if (loadGame(path)) {
-                replayStopRecording();   // loaded state no longer reproduces from the seed
-                g.mode = M_NORMAL;
-                setStatus(std::string("Loaded slot ") + std::to_string(slot) + ".");
-            } else setStatus("Load failed — wrong version or corrupt.");
-            return;
-        }
-        if (ch == KEY_MOUSE) {
-            MEVENT me;
-            // CLICKS select a row. Bare position reports must not: the SDL
-            // shim synthesises one every 30ms, and hover-select let a parked
-            // pointer stomp every arrow-key change (the "arrows don't work
-            // in the save menu" bug).
-            if (getmouse(&me) == OK
-                && (me.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON1_RELEASED))
-                && g.slMenuRowH > 0
-                && me.x >= g.slMenuX && me.x < g.slMenuX + g.slMenuW) {
-                int row = (me.y - g.slMenuRowY0) / g.slMenuRowH;
-                if (row >= 0 && row < NUM_SAVE_SLOTS) g.saveSlotSel = row;  // click selects; Enter loads
-            }
-            return;
-        }
-        return;
+        switch (inputSaveLoad(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     if (g.mode==M_PAUSED || g.mode==M_GAME_OVER) return;
 
     // Build mode
     if (g.mode == M_BUILD_SELECT) {
-        Entity* sel = findEntity(g.selectedId);
-        if (!sel || sel->type != E_PEASANT) { g.mode = M_NORMAL; return; }
-        EntityType tb = E_NONE;
-        switch (ch) {
-        case 'h': case 'H': tb = E_HOUSE;      break;
-        case 'b': case 'B': tb = E_BARRACKS;   break;
-        case 's': case 'S': tb = E_STABLE;     break;
-        case 't': case 'T': tb = E_TOWER;      break;
-        case 'f': case 'F': tb = E_FARM;       break;
-        case 'w': case 'W': {
-            // Wall uses click-drag mode instead of point placement
-            Entity* sel2 = findEntity(g.selectedId);
-            if (sel2 && sel2->owner==g.localPlayer && sel2->type==E_PEASANT) {
-                g.buildPending = E_WALL;
-                g.mode = M_WALL_DRAG;
-                setStatus("Click and drag to draw wall line...");
-            }
-            return;
-        }
-        case 'a': case 'A': tb = E_BLACKSMITH; break;
-        case 'c': case 'C': tb = E_CHURCH;     break;
-        case 'm': case 'M': tb = E_MARKET;     break;
-        case 'k': case 'K': tb = E_CASTLE;      break;
-        case 'l': case 'L': tb = E_LUMBER_CAMP; break;
-        case 'n': case 'N': tb = E_MINING_CAMP; break;
-        case 'i': case 'I': tb = E_MILL;        break;
-        case 'g': case 'G': tb = E_GATE;        break;
-        case 'd': case 'D': tb = E_DOCK;        break;
-        case 'r': case 'R': tb = E_BRIDGE;      break;
-        case 'y': case 'Y': tb = E_GRANARY;     break;
-        case 'v': case 'V': tb = E_TAVERN;      break;
-        case 'o': case 'O': tb = E_WELL;        break;
-        case 'e': case 'E': tb = E_MANOR;       break;
-        case 'u': case 'U': tb = E_STONEMASON;  break;
-        case 'z': case 'Z': tb = E_STOCKYARD;   break;
-        case 27: g.mode = M_NORMAL; return;
-        default: return;
-        }
-        if (tb != E_NONE) {
-            // Two-step placement: pick the type, then move the cursor with a
-            // footprint preview and Enter to commit. Wall handled separately above.
-            g.buildPending = tb;
-            g.mode = M_BUILD_PLACE;
-            setStatus(std::string("Place ") + STATS[tb].name + " — arrows/mouse to position, Enter to build, Esc to cancel");
-        }
-        return;
+        switch (inputBuildSelect(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     // Build placement mode: cursor moves freely with a ghost footprint preview.
     if (g.mode == M_BUILD_PLACE) {
-        Entity* sel = findEntity(g.selectedId);
-        if (!sel || sel->type != E_PEASANT || sel->owner != g.localPlayer) {
-            g.mode = M_NORMAL; g.buildPending = E_NONE; return;
-        }
-        if (ch == 27) {
-            g.mode = M_NORMAL; g.buildPending = E_NONE;
-            setStatus("Build cancelled."); return;
-        }
-        if (ch == KEY_UP)    { g.cursorY--; goto clamp; }
-        if (ch == KEY_DOWN)  { g.cursorY++; goto clamp; }
-        if (ch == KEY_LEFT)  { g.cursorX--; goto clamp; }
-        if (ch == KEY_RIGHT) { g.cursorX++; goto clamp; }
-        if (ch == ' ' || ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
-            // Emit the build command; the tick validates cost/placement and
-            // sets any failure status. Either way, exit place mode.
-            pushCmd(CMD_BUILD, {sel->id}, g.cursorX, g.cursorY, -1, g.buildPending);
-            g.mode = M_NORMAL; g.buildPending = E_NONE;
-            return;
-        }
-        if (ch == KEY_MOUSE) {
-            MEVENT me;
-            if (getmouse(&me) != OK) goto clamp;
-            int tileW = 1;
-            int mapSY = me.y - 2;
-            int mapSX = me.x / tileW;
-            int mapX  = g.viewX + mapSX;
-            int mapY  = g.viewY + mapSY;
-            bool inMap = (mapSY >= 0 && mapSY < g.viewH && g.viewW > 0 && me.x < g.viewW * tileW && inBounds(mapX, mapY));
-            if (inMap) { g.cursorX = mapX; g.cursorY = mapY; }
-            if (me.bstate & (BUTTON1_CLICKED | BUTTON1_RELEASED)) {
-                if (inMap) {
-                    pushCmd(CMD_BUILD, {sel->id}, mapX, mapY, -1, g.buildPending);
-                    // Hold Shift to lay down a chain of the same structure (e.g.
-                    // a row of houses) without reopening the build menu each time.
-                    if (me.bstate & BUTTON_SHIFT) {
-                        setStatus(std::string("Place another ") + STATS[g.buildPending].name
-                                  + " — release Shift / right-click / Esc to stop");
-                    } else {
-                        g.mode = M_NORMAL; g.buildPending = E_NONE;
-                    }
-                }
-            } else if (me.bstate & (BUTTON3_CLICKED | BUTTON3_PRESSED)) {
-                g.mode = M_NORMAL; g.buildPending = E_NONE;
-                setStatus("Build cancelled.");
-            }
-            goto clamp;
-        }
-        return;
+        switch (inputBuildPlace(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     // Patrol target picker.
     if (g.mode == M_PATROL_SET) {
-        if (ch == 27) { g.mode = M_NORMAL; setStatus("Patrol cancelled."); return; }
-        int tx = -1, ty = -1;
-        if (ch == KEY_UP)    { g.cursorY--; goto clamp; }
-        if (ch == KEY_DOWN)  { g.cursorY++; goto clamp; }
-        if (ch == KEY_LEFT)  { g.cursorX--; goto clamp; }
-        if (ch == KEY_RIGHT) { g.cursorX++; goto clamp; }
-        if (ch == ' ' || ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
-            tx = g.cursorX; ty = g.cursorY;
-        } else if (ch == KEY_MOUSE) {
-            MEVENT me;
-            if (getmouse(&me) != OK) goto clamp;
-            int tileW = 1;
-            int mapSY = me.y - 2;
-            int mapSX = me.x / tileW;
-            int mapX  = g.viewX + mapSX;
-            int mapY  = g.viewY + mapSY;
-            bool inMap = (mapSY >= 0 && mapSY < g.viewH && g.viewW > 0 && me.x < g.viewW * tileW && inBounds(mapX, mapY));
-            if (!inMap) goto clamp;
-            g.cursorX = mapX; g.cursorY = mapY;
-            if (me.bstate & (BUTTON1_CLICKED | BUTTON1_RELEASED | BUTTON3_CLICKED | BUTTON3_PRESSED)) {
-                tx = mapX; ty = mapY;
-            } else goto clamp;
-        } else return;
-
-        if (tx < 0 || ty < 0) goto clamp;
-        {
-            std::vector<int> ids = selectedUnitIds();
-            // Land units only — count for the status, the sim re-filters anyway.
-            int started = 0;
-            for (int id : ids) { Entity* u = findEntity(id); if (u && !isNaval(u->type) && !(u->x==tx && u->y==ty)) started++; }
-            pushCmd(CMD_PATROL, std::move(ids), tx, ty);
-            g.mode = M_NORMAL;
-            if (started > 0) setStatus(std::to_string(started) + " unit(s) on patrol");
-            else             setStatus("No valid units for patrol.");
-        }
-        return;
+        switch (inputPatrolSet(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     // Train mode
     if (g.mode == M_TRAIN_SELECT) {
-        Entity* sel = findEntity(g.selectedId);
-        if (!sel) { g.mode = M_NORMAL; return; }
-        EntityType tt = E_NONE;
-        if      (sel->type == E_TOWNHALL) { if (ch=='p'||ch=='P') tt = E_PEASANT; }
-        else if (sel->type == E_BARRACKS) {
-            if (ch=='m'||ch=='M') tt = E_MILITIA;
-            else if (ch=='a'||ch=='A') tt = E_ARCHER;
-            else if (ch=='s'||ch=='S') tt = E_SPEARMAN;
-            else if (ch=='x'||ch=='X') tt = E_CROSSBOWMAN;
-            else if (ch=='p'||ch=='P') tt = E_SAPPER;
-            else if (ch=='c'||ch=='C') tt = E_CATAPULT;
-            else if (ch=='r'||ch=='R') tt = E_RAM;
-        }
-        else if (sel->type == E_STABLE) {
-            if      (ch=='k'||ch=='K') tt = E_KNIGHT;
-            else if (ch=='h'||ch=='H') tt = E_HUSSAR;
-        }
-        else if (sel->type == E_CHURCH) { if (ch=='m'||ch=='M') tt = E_MONK; }
-        else if (sel->type == E_MILL || sel->type == E_GRANARY) { if (ch=='w'||ch=='W') tt = E_WAGON; }
-        else if (sel->type == E_CASTLE) { if (ch=='t'||ch=='T') tt = E_TREBUCHET; }
-        else if (sel->type == E_DOCK)   {
-            if      (ch=='b'||ch=='B') tt = E_FISHING_BOAT;
-            else if (ch=='w'||ch=='W') tt = E_WARSHIP;
-            else if (ch=='t'||ch=='T') tt = E_TRANSPORT;
-        }
-        if (tt != E_NONE) { pushCmd(CMD_TRAIN, {}, 0, 0, sel->id, tt); g.mode = M_NORMAL; }
-        if (ch == 27) g.mode = M_NORMAL;
-        return;
+        switch (inputTrainSelect(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     // Wall drag mode
     if (g.mode == M_WALL_DRAG) {
-        if (ch == 27) { g.mode = M_NORMAL; g.dragging = false; return; }
-        // Cursor movement — preview updates in render
-        if (ch == KEY_UP)    { g.cursorY--; goto clamp; }
-        if (ch == KEY_DOWN)  { g.cursorY++; goto clamp; }
-        if (ch == KEY_LEFT)  { g.cursorX--; goto clamp; }
-        if (ch == KEY_RIGHT) { g.cursorX++; goto clamp; }
-        // Space / Enter: set start (first press) or confirm placement (second press)
-        if (ch == ' ' || ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
-            if (!g.dragging) {
-                g.dragging = true;
-                g.wallDragX = g.cursorX; g.wallDragY = g.cursorY;
-                setStatus("Wall start set — move cursor then press Space/Enter to place");
-            } else {
-                Entity* sel = findEntity(g.selectedId);
-                if (sel && sel->alive && sel->owner==g.localPlayer && sel->type==E_PEASANT)
-                    pushCmd(CMD_BUILD_WALL, {sel->id}, g.wallDragX, g.wallDragY,
-                            -1, 0, g.cursorX, g.cursorY);
-                g.dragging = false; g.mode = M_NORMAL;
-            }
-            goto clamp;
-        }
-        if (ch == KEY_MOUSE) {
-            MEVENT me;
-            if (getmouse(&me) != OK) goto clamp;
-            int tileW = 1;
-            int mapSY = me.y - 2;
-            int mapSX = me.x / tileW;
-            int mapX  = g.viewX + mapSX;
-            int mapY  = g.viewY + mapSY;
-            bool inMap = (mapSY>=0 && mapSY<g.viewH && g.viewW>0 && me.x<g.viewW*tileW && inBounds(mapX,mapY));
-            if (!inMap) goto clamp;
-            g.cursorX = mapX; g.cursorY = mapY;
-            if (me.bstate & BUTTON1_PRESSED) {
-                g.dragging = true;
-                g.wallDragX = mapX; g.wallDragY = mapY;
-            } else if (me.bstate & (BUTTON1_RELEASED | BUTTON1_CLICKED)) {
-                if (g.dragging || (me.bstate & BUTTON1_CLICKED)) {
-                    Entity* sel = findEntity(g.selectedId);
-                    if (sel && sel->alive && sel->owner==g.localPlayer && sel->type==E_PEASANT)
-                        pushCmd(CMD_BUILD_WALL, {sel->id}, g.wallDragX, g.wallDragY,
-                                -1, 0, mapX, mapY);
-                }
-                g.dragging = false;
-                g.mode = M_NORMAL;
-            }
-        }
-        goto clamp;
+        switch (inputWallDrag(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     // Rally point selection — next click/Enter sets the selected building's rally.
     if (g.mode == M_RALLY_SET) {
-        if (ch == 27) { g.mode = M_NORMAL; return; }
-        if (ch == KEY_UP)    { g.cursorY--; goto clamp; }
-        if (ch == KEY_DOWN)  { g.cursorY++; goto clamp; }
-        if (ch == KEY_LEFT)  { g.cursorX--; goto clamp; }
-        if (ch == KEY_RIGHT) { g.cursorX++; goto clamp; }
-        auto commit = [](int tx, int ty) {
-            Entity* sel = findEntity(g.selectedId);
-            if (sel && sel->alive && sel->owner == g.localPlayer)
-                pushCmd(CMD_RALLY, {}, tx, ty, sel->id);
-            g.mode = M_NORMAL;
-        };
-        if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) { commit(g.cursorX, g.cursorY); goto clamp; }
-        if (ch == KEY_MOUSE) {
-            MEVENT me; if (getmouse(&me) != OK) goto clamp;
-            int tileW = 1;
-            int mapSY = me.y - 2;
-            int mapSX = me.x / tileW;
-            int mapX = g.viewX + mapSX, mapY = g.viewY + mapSY;
-            if (mapSY >= 0 && mapSY < g.viewH && g.viewW > 0 && me.x < g.viewW * tileW && inBounds(mapX, mapY)) {
-                g.cursorX = mapX; g.cursorY = mapY;
-                if (me.bstate & (BUTTON1_CLICKED | BUTTON1_RELEASED | BUTTON3_CLICKED)) commit(mapX, mapY);
-            }
-        }
-        goto clamp;
+        switch (inputRallySet(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     // Attack-move target selection.
     if (g.mode == M_ATTACK_MOVE) {
-        if (ch == 27) { g.mode = M_NORMAL; return; }
-        if (ch == KEY_UP)    { g.cursorY--; goto clamp; }
-        if (ch == KEY_DOWN)  { g.cursorY++; goto clamp; }
-        if (ch == KEY_LEFT)  { g.cursorX--; goto clamp; }
-        if (ch == KEY_RIGHT) { g.cursorX++; goto clamp; }
-        auto commit = [](int tx, int ty) {
-            std::vector<int> ids = selectedUnitIds();
-            if (!ids.empty()) {
-                bool group = ids.size() > 1;
-                pushCmd(CMD_ATTACK_MOVE, std::move(ids), tx, ty);
-                if (!group) setStatus("Attack-moving.");
-            }
-            g.mode = M_NORMAL;
-        };
-        if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) { commit(g.cursorX, g.cursorY); goto clamp; }
-        if (ch == KEY_MOUSE) {
-            MEVENT me; if (getmouse(&me) != OK) goto clamp;
-            int tileW = 1;
-            int mapSY = me.y - 2;
-            int mapSX = me.x / tileW;
-            int mapX = g.viewX + mapSX, mapY = g.viewY + mapSY;
-            if (mapSY >= 0 && mapSY < g.viewH && me.x < g.viewW * tileW && inBounds(mapX, mapY)) {
-                g.cursorX = mapX; g.cursorY = mapY;
-                if (me.bstate & (BUTTON1_CLICKED | BUTTON1_RELEASED | BUTTON3_CLICKED)) commit(mapX, mapY);
-            }
-        }
-        goto clamp;
+        switch (inputAttackMove(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     // Market trade menu (markets and claimed trading posts).
     if (g.mode == M_MARKET_TRADE) {
-        if (ch == 27) { g.mode = M_NORMAL; return; }
-        Entity* mkt = findEntity(g.selectedId);
-        if (!mkt || (mkt->type != E_MARKET && mkt->type != E_TRADING_POST)
-            || mkt->underConstruction) { g.mode = M_NORMAL; return; }
-        // Rates + statuses live in the CMD_TRADE table in commands.cpp.
-        int tradeIdx = -1;
-        if      (ch == 'g' || ch == 'G') tradeIdx = 0;
-        else if (ch == 'w' || ch == 'W') tradeIdx = 1;
-        else if (ch == 'f' || ch == 'F') tradeIdx = 2;
-        else if (ch == 'v' || ch == 'V') tradeIdx = 3;
-        if (tradeIdx >= 0) pushCmd(CMD_TRADE, {}, 0, 0, mkt->id, tradeIdx);
-        return;
+        switch (inputMarketTrade(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     // Research selection — any research building; keys come from the shared
     // table (commands.cpp), so the menu, the keys and the charges can't drift.
     if (g.mode == M_RESEARCH_SELECT) {
-        if (ch == 27) { g.mode = M_NORMAL; return; }
-        Entity* bs = findEntity(g.selectedId);
-        if (!bs || bs->underConstruction) { g.mode = M_NORMAL; return; }
-        int nRes = 0; const ResearchDef* tbl = researchTable(nRes);
-        for (int i = 0; i < nRes; i++) {
-            if (tbl[i].building != bs->type) continue;
-            if (toupper(ch) != tbl[i].key) continue;
-            pushCmd(CMD_RESEARCH, {}, 0, 0, bs->id, tbl[i].bit);
-            g.mode = M_NORMAL;
-            return;
-        }
-        return;
+        switch (inputResearchSelect(ch)) { case IN_DONE: return; case IN_CLAMP: goto clamp; case IN_PASS: break; }
     }
 
     switch (ch) {
@@ -998,226 +1273,7 @@ void handleInput(int ch) {
         g.mode = M_NORMAL;
         break;
 
-    case KEY_MOUSE: {
-        MEVENT me;
-        if (getmouse(&me) != OK) break;
-        int tileW = 1;
-        int mapSY = me.y - 2;
-        int mapSX = me.x / tileW;
-        int mapX  = g.viewX + mapSX;
-        int mapY  = g.viewY + mapSY;
-        // Top-bar Idle button: click jumps to the next idle peasant.
-        if (me.y == 0 && g.idleBtnX >= 0
-            && me.x >= g.idleBtnX && me.x < g.idleBtnX + g.idleBtnW
-            && (me.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED))) {
-            selectNextIdlePeasant();
-            break;
-        }
-        // Minimap click → jump viewport; click-and-drag scrubs it (AoE-style).
-        // Minimap sits at panelX+1..+mmW, mmY..+mmH.
-        {
-            static bool mmScrub = false;
-            bool wasScrub = mmScrub;
-            if (me.bstate & BUTTON1_RELEASED) mmScrub = false;
-            int maxY2, maxX2; getmaxyx(stdscr, maxY2, maxX2); (void)maxY2;
-            int panelW = 24, panelX = maxX2 - panelW;
-            int mmX = panelX + 1, mmY = 1, mmW = panelW - 2;
-            int mmH = std::min(g.viewH/3, 14);
-            if (me.x >= mmX && me.x < mmX+mmW && me.y >= mmY && me.y < mmY+mmH) {
-                bool buttoned = me.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON1_RELEASED
-                                          | BUTTON3_CLICKED | BUTTON3_PRESSED);
-                if (me.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED)) mmScrub = true;
-                if (buttoned || (wasScrub && (me.bstate & REPORT_MOUSE_POSITION))) {
-                    int mx = (me.x - mmX) * MAP_W / mmW;
-                    int my = (me.y - mmY) * MAP_H / mmH;
-                    g.viewX = std::max(0, std::min(mx - g.viewW/2, MAP_W - g.viewW));
-                    g.viewY = std::max(0, std::min(my - g.viewH/2, MAP_H - g.viewH));
-                    g.cursorX = mx; g.cursorY = my;
-                    g.dragging = false;
-                }
-                break;
-            }
-        }
-        bool clickEvt = (me.bstate & (BUTTON1_PRESSED|BUTTON1_RELEASED|BUTTON1_CLICKED
-                                    |BUTTON1_DOUBLE_CLICKED|BUTTON3_CLICKED|BUTTON3_PRESSED)) != 0;
-
-        // Edge scrolling: pointer against the WINDOW border pans the viewport.
-        // Runs before the in-map check so the bottom bars / HUD edges scroll too.
-        // Time-throttled to one tile per ~70ms regardless of event rate —
-        // trackpads stream motion events at device rate, and the old
-        // step-per-event logic scrolled 30+ tiles/sec the instant the pointer
-        // brushed the margin (the map flew, the cursor tile looked possessed).
-        // The shim feeds synthetic position reports while the pointer parks at
-        // an edge, so scrolling continues without wiggling.
-        // A PARKED pointer must never move the world: the SDL shim streams
-        // synthetic position reports every 30ms, and edge-scroll driven by
-        // those made the view (and with it the hover cursor) crawl downward
-        // for anyone who left the mouse resting near a window edge. Scroll
-        // only when the pointer has actually MOVED since the last event.
-        static int lastPixX = -9999, lastPixY = -9999;
-        bool pointerMoved = (me.x != lastPixX || me.y != lastPixY);
-        lastPixX = me.x; lastPixY = me.y;
-        if (!clickEvt && pointerMoved) {
-            int maxY2, maxX2; getmaxyx(stdscr, maxY2, maxX2);
-            static std::chrono::steady_clock::time_point lastEdgeScroll{};
-            auto nowT = std::chrono::steady_clock::now();
-            if (nowT - lastEdgeScroll >= std::chrono::milliseconds(70)) {
-                int dx = 0, dy = 0;
-                if (me.x <= 1)              dx = -1;
-                else if (me.x >= maxX2 - 2) dx =  1;
-                if (me.y <= 1)              dy = -1;
-                else if (me.y >= maxY2 - 2) dy =  1;
-                if (dx || dy) {
-                    lastEdgeScroll = nowT;
-                    g.viewX = std::max(0, std::min(g.viewX + dx, MAP_W - g.viewW));
-                    g.viewY = std::max(0, std::min(g.viewY + dy, MAP_H - g.viewH));
-                    // The view just moved: re-derive the map tile under the
-                    // pointer or the cursor gets pinned with stale view coords.
-                    mapX = g.viewX + mapSX;
-                    mapY = g.viewY + mapSY;
-                }
-            }
-        }
-
-        // In-map = inside the VISIBLE viewport. mapSY < viewH matters: without
-        // it, hovering the bottom status/hotkey bars counted as map (mapY was
-        // still inBounds) and dragged the cursor to tiles below the screen.
-        bool inMap = (mapSY >= 0 && mapSY < g.viewH && g.viewW > 0
-                      && me.x < g.viewW * tileW && inBounds(mapX, mapY));
-        if (!inMap) { g.dragging = false; break; }
-
-        // Hover-track the cursor, but only when the mouse crossed into a new
-        // SCREEN cell. Tracking map cells was the second half of the drift
-        // bug: whenever the view scrolled under a stationary pointer, the
-        // pointer's map tile changed and the cursor got yanked to it —
-        // walking the cursor across the map one scroll-step at a time.
-        static int lastSx = -9999, lastSy = -9999;
-        if (clickEvt || mapSX != lastSx || mapSY != lastSy) {
-            g.cursorX = mapX; g.cursorY = mapY;
-            lastSx = mapSX; lastSy = mapSY;
-        }
-
-        if (me.bstate & BUTTON1_DOUBLE_CLICKED) {
-            // Select all of clicked unit type within the current viewport.
-            Entity* ent = entityAtOwner(mapX, mapY, g.localPlayer);
-            if (ent && isUnit(ent->type)) {
-                EntityType t = ent->type;
-                g.selectedIds.clear(); g.selectedId = -1;
-                for (auto& e : g.entities) {
-                    if (!e.alive || e.owner != g.localPlayer || e.type != t) continue;
-                    if (e.state == S_GARRISONED) continue;
-                    if (e.x < g.viewX || e.x >= g.viewX+g.viewW) continue;
-                    if (e.y < g.viewY || e.y >= g.viewY+g.viewH) continue;
-                    g.selectedIds.push_back(e.id);
-                    if (g.selectedId < 0) g.selectedId = e.id;
-                }
-                setStatus(std::to_string(g.selectedIds.size()) + " " + STATS[t].name + "s selected");
-            }
-            g.dragging = false;
-            break;
-        }
-        bool shift = (me.bstate & BUTTON_SHIFT) != 0;
-
-        // Shared logic for non-drag clicks: shift toggles membership, plain click replaces.
-        auto handleClick = [&](){
-            Entity* ent = entityAtOwner(mapX, mapY, g.localPlayer);
-            if (shift && ent && isUnit(ent->type)) {
-                if (selectionContains(ent->id)) { removeFromSelection(ent->id); setStatus("Removed from selection"); }
-                else                            { addToSelection(ent->id);      setStatus("Added to selection"); }
-                return;
-            }
-            if (ent) {
-                g.selectedId = ent->id; g.selectedIds.clear();
-                setStatus(std::string("Selected: ") + STATS[ent->type].name);
-            } else {
-                Entity* any = entityAt(mapX, mapY);
-                if (any && any->alive && g.map[mapY][mapX].visible[g.localPlayer]) {
-                    g.selectedId = any->id; g.selectedIds.clear();
-                    setStatus(std::string(any->owner==OWNER_NATURE?"Animal: ":"Enemy ") + STATS[any->type].name);
-                } else { g.selectedId = -1; g.selectedIds.clear(); }
-            }
-        };
-
-        // Drag-box commit: shift unions with current selection; otherwise replaces.
-        // When the box would pull in both military and peasants, peasants are dropped
-        // (unless shift held) so dragging across your base doesn't yank workers off jobs.
-        auto handleDragBox = [&](int x0, int y0, int x1, int y1){
-            std::vector<int> hits;
-            bool sawMilitary = false, sawPeasant = false;
-            for (auto& e : g.entities) {
-                if (!e.alive || e.owner != g.localPlayer || !isUnit(e.type)) continue;
-                if (e.state == S_GARRISONED) continue;
-                if (e.x < x0 || e.x > x1 || e.y < y0 || e.y > y1) continue;
-                if (e.type == E_PEASANT) sawPeasant = true; else sawMilitary = true;
-                hits.push_back(e.id);
-            }
-            bool filterPeasants = (!shift && sawMilitary && sawPeasant);
-            if (!shift) { g.selectedIds.clear(); g.selectedId = -1; }
-            for (int id : hits) {
-                Entity* e = findEntity(id);
-                if (!e) continue;
-                if (filterPeasants && e->type == E_PEASANT) continue;
-                addToSelection(id);
-            }
-            int n = (int)g.selectedIds.size();
-            if (n == 0 && g.selectedId >= 0) n = 1;
-            if (n > 0) setStatus(std::to_string(n) + " units selected");
-        };
-
-        if (me.bstate & BUTTON1_PRESSED) {
-            // Start of left-button drag/click
-            g.dragging    = true;
-            g.dragStartX  = mapX;
-            g.dragStartY  = mapY;
-        }
-        else if (me.bstate & BUTTON1_RELEASED) {
-            if (g.dragging) {
-                g.dragging = false;
-                bool moved = (std::abs(mapX - g.dragStartX) + std::abs(mapY - g.dragStartY)) > 1;
-                if (moved) {
-                    int x0 = std::min(g.dragStartX, mapX), x1 = std::max(g.dragStartX, mapX);
-                    int y0 = std::min(g.dragStartY, mapY), y1 = std::max(g.dragStartY, mapY);
-                    handleDragBox(x0, y0, x1, y1);
-                } else {
-                    handleClick();
-                }
-            }
-        }
-        else if (me.bstate & BUTTON1_CLICKED) {
-            // Terminals that report CLICKED instead of PRESSED+RELEASED
-            g.dragging = false;
-            handleClick();
-        }
-        else if (me.bstate & (BUTTON3_CLICKED | BUTTON3_PRESSED)) {
-            // Right click: issue command at cursor position.
-            // Shift+RClick appends a waypoint to every selected unit's queue
-            // without disturbing their current order; a plain RClick clears any
-            // existing waypoints/patrol so the new command is honoured immediately.
-            g.dragging = false;
-            if (shift) {
-                // Shift+right-click on a selected building = set its rally point
-                // (drop it on a resource to auto-assign trained peasants to it);
-                // otherwise it queues a waypoint/gather order onto the units.
-                Entity* selB = findEntity(g.selectedId);
-                if (selB && selB->owner == g.localPlayer && isBuilding(selB->type)
-                        && !selB->underConstruction && g.selectedIds.size() <= 1) {
-                    pushCmd(CMD_RALLY, {}, mapX, mapY, selB->id);   // status on apply
-                } else {
-                    std::vector<int> ids = selectedUnitIds();
-                    if (!ids.empty()) {
-                        setStatus("Queued (" + std::to_string(ids.size()) + " units)");
-                        pushCmd(CMD_WAYPOINT, std::move(ids), mapX, mapY);
-                    }
-                }
-            } else {
-                // Plain right-click: the applied command clears waypoints/patrol.
-                if (g.selectedIds.size() > 1) cmdAtTileGroup(mapX, mapY);
-                else                          cmdAtTileSingle(findEntity(g.selectedId), mapX, mapY);
-            }
-        }
-        // All other events (pure movement): cursor already updated above
-        break;
-    }
+    case KEY_MOUSE: handleMouse(); break;
     }
 
     clamp:
