@@ -231,28 +231,28 @@ Entity* findNearestEnemy(Entity& e, int range) {
 void orderMove(Entity& e, int tx, int ty) {
     // Broken men and captives don't take orders.
     if (e.prisoner || e.state == S_ROUTING) {
-        if (e.owner == g.localPlayer) setStatus(e.prisoner ? "That soldier is a prisoner." : "They've broken — can't be ordered!");
+        notify(e.owner, e.prisoner ? "That soldier is a prisoner." : "They've broken — can't be ordered!");
         return;
     }
     // Deployed trebuchet is rooted — must be packed (press P) before moving.
     if (e.type == E_TREBUCHET && e.packed == 0) {
-        if (e.owner == g.localPlayer) setStatus("Pack trebuchet first (D).");
+        notify(e.owner, "Pack trebuchet first (D).");
         return;
     }
     if (e.type == E_TREBUCHET && e.packTicks > 0) {
-        if (e.owner == g.localPlayer) setStatus("Trebuchet is mid-deploy.");
+        notify(e.owner, "Trebuchet is mid-deploy.");
         return;
     }
     // Warn if the clicked tile is impassable for this unit type.
     bool targetOk = isNaval(e.type) ? isPassableWater(tx, ty) : isPassable(tx, ty);
-    if (!targetOk && e.owner == g.localPlayer) setStatus("Can't move there.");
+    if (!targetOk) notify(e.owner, "Can't move there.");
     e.state = S_MOVING; e.targetX = tx; e.targetY = ty; e.targetId = -1;
     e.stuckTicks = 0;
     e.attackMove = 0; e.holdPosition = 0; e.retreating = 0;
     e.path = findPathFor(e, tx, ty); e.pathIdx = 0;
     if (e.path.empty() && (e.x != tx || e.y != ty)) {
         e.state = S_IDLE;
-        if (e.owner == g.localPlayer) setStatus("Can't reach there.");
+        notify(e.owner, "Can't reach there.");
     }
 }
 
@@ -270,7 +270,7 @@ void orderAttack(Entity& e, int tid) {
     if (e.prisoner) return;             // prisoners don't fight
     if (e.state == S_ROUTING) return;   // broken men don't take orders
     if (e.type == E_TREBUCHET && e.packed == 1) {
-        if (e.owner == g.localPlayer) setStatus("Deploy trebuchet first (D).");
+        notify(e.owner, "Deploy trebuchet first (D).");
         return;
     }
     e.holdPosition = 0; e.retreating = 0;
@@ -314,21 +314,19 @@ void orderBuild(Entity& e, EntityType bt, int bx, int by) {
     Player& p = g.players[e.owner];
     int gate = makeGate(e.owner, bt);
     if (gate == 1) {
-        if (e.owner == g.localPlayer)
-            setStatus(std::string(STATS[bt].name) + " needs the " + eraName(eraOf(bt)) + " era — advance at the Town Hall [E].");
+        notify(e.owner, std::string(STATS[bt].name) + " needs the " + eraName(eraOf(bt)) + " era — advance at the Town Hall [E].");
         return;
     }
     if (gate == 2) {
-        if (e.owner == g.localPlayer)
-            setStatus(std::string("The ") + CIVS[p.civ].name + " do not build the " + STATS[bt].name + ".");
+        notify(e.owner, std::string("The ") + CIVS[p.civ].name + " do not build the " + STATS[bt].name + ".");
         return;
     }
     int cg = costGoldOf(e.owner, bt), cw = costWoodOf(e.owner, bt);
     if (p.gold < cg || p.wood < cw) {
-        if (e.owner == g.localPlayer) setStatus("Not enough resources!"); return;
+        notify(e.owner, "Not enough resources!"); return;
     }
     if (!canPlace(bt, bx, by, e.owner, e.id)) {
-        if (e.owner == g.localPlayer) setStatus("Can't build there!"); return;
+        notify(e.owner, "Can't build there!"); return;
     }
     drainStores(e.owner, cg, cw, bx, by);
     int bid;
@@ -355,7 +353,7 @@ void orderBuild(Entity& e, EntityType bt, int bx, int by) {
         }
         bid = spawnEntity(E_CASTLE, e.owner, bx+2, by+2, false);
         bx += 2; by += 2;   // the builder works on the keep
-        if (e.owner == g.localPlayer) setStatus("The compound walls rise — now raise the keep.");
+        notify(e.owner, "The compound walls rise — now raise the keep.");
     } else {
         bid = spawnEntity(bt, e.owner, bx, by, false);
     }
@@ -375,8 +373,8 @@ void orderBuild(Entity& e, EntityType bt, int bx, int by) {
     // Unreachable site (boxed-in builder, spot across water/walls): the order
     // used to fail silently — the peasant just stood there re-pathing forever,
     // which reads as a dead unit. Say so immediately instead.
-    if (e.path.empty() && mdist(e.x, e.y, bestAX, bestAY) > 1 && e.owner == g.localPlayer)
-        setStatus("Builder can't reach the site!");
+    if (e.path.empty() && mdist(e.x, e.y, bestAX, bestAY) > 1)
+        notify(e.owner, "Builder can't reach the site!");
 }
 
 // Supply already in use plus everything currently producing or queued. Used by
@@ -412,18 +410,16 @@ void orderTrain(Entity& bld, EntityType ut) {
     if (!isBuilding(bld.type) || bld.underConstruction) return;
     // Queue if busy; reject only when queue is full.
     if (bld.producing != E_NONE && (int)bld.queue.size() >= 5) {
-        if (bld.owner==g.localPlayer) setStatus("Queue full!"); return;
+        notify(bld.owner, "Queue full!"); return;
     }
     Player& p = g.players[bld.owner];
     int gate = makeGate(bld.owner, ut);
     if (gate == 1) {
-        if (bld.owner == g.localPlayer)
-            setStatus(std::string(STATS[ut].name) + "s need the " + eraName(eraOf(ut)) + " era — advance at the Town Hall [E].");
+        notify(bld.owner, std::string(STATS[ut].name) + "s need the " + eraName(eraOf(ut)) + " era — advance at the Town Hall [E].");
         return;
     }
     if (gate == 2) {
-        if (bld.owner == g.localPlayer)
-            setStatus(std::string("The ") + CIVS[p.civ].name + " do not field the " + STATS[ut].name + ".");
+        notify(bld.owner, std::string("The ") + CIVS[p.civ].name + " do not field the " + STATS[ut].name + ".");
         return;
     }
     // Workshop units need a working forge: no Blacksmith, no crossbows/petards.
@@ -431,11 +427,11 @@ void orderTrain(Entity& bld, EntityType ut) {
         bool smith = false;
         for (auto& e : g.entities)
             if (e.alive && e.owner==bld.owner && e.type==E_BLACKSMITH && !e.underConstruction) { smith = true; break; }
-        if (!smith) { if (bld.owner==g.localPlayer) setStatus("Requires a Blacksmith!"); return; }
+        if (!smith) { notify(bld.owner, "Requires a Blacksmith!"); return; }
     }
     int cg = costGoldOf(bld.owner, ut), cw = costWoodOf(bld.owner, ut);
     if (p.gold < cg || p.wood < cw) {
-        if (bld.owner==g.localPlayer) setStatus("Not enough resources!"); return;
+        notify(bld.owner, "Not enough resources!"); return;
     }
     // Pop cap: the AI bounces here (it shouldn't tie up gold in a unit it can't
     // house — it goes and builds houses instead). The human is allowed to queue
@@ -444,16 +440,16 @@ void orderTrain(Entity& bld, EntityType ut) {
     bool overCap = reservedSupply(bld.owner) + STATS[ut].supplyUsed > p.supplyMax;
     if (overCap && !((g.humanMask >> bld.owner) & 1)) return;   // humans may queue past cap
     int foodCost = trainFoodCost(ut);
-    if (p.food < foodCost) { if (bld.owner==g.localPlayer) setStatus("Need more food!"); return; }
+    if (p.food < foodCost) { notify(bld.owner, "Need more food!"); return; }
     spendPlayerFood(bld.owner, foodCost);
     drainStores(bld.owner, cg, cw, bld.x, bld.y);
     if (bld.producing == E_NONE) {
         bld.producing = ut; bld.prodProgress = 0; bld.prodTime = trainTimeOf(bld.owner, ut);
         bld.state = S_TRAINING;
-        if (overCap && bld.owner == g.localPlayer) setStatus("Training — build houses to muster it.");
+        if (overCap) notify(bld.owner, "Training — build houses to muster it.");
     } else {
         bld.queue.push_back((int)ut);
-        if (bld.owner == g.localPlayer) setStatus(overCap ? "Queued — needs more houses." : "Queued.");
+        notify(bld.owner, overCap ? "Queued — needs more houses." : "Queued.");
     }
 }
 
@@ -520,23 +516,22 @@ static void groupMoveCore(const std::vector<int>& unitIds, int tx, int ty, bool 
         if (attackMove) orderAttackMove(*units[i], slots[i].first, slots[i].second);
         else            orderMove(*units[i], slots[i].first, slots[i].second);
     }
-    if (units[0]->owner == g.localPlayer)
-        setStatus(attackMove ? "Attack-move in formation!" : "Group moving in formation...");
+    notify(units[0]->owner, attackMove ? "Attack-move in formation!" : "Group moving in formation...");
 }
 
 void orderGroupMove(const std::vector<int>& unitIds, int tx, int ty)       { groupMoveCore(unitIds, tx, ty, false); }
 void orderGroupAttackMove(const std::vector<int>& unitIds, int tx, int ty) { groupMoveCore(unitIds, tx, ty, true); }
 
 void orderGroupAttack(const std::vector<int>& unitIds, int tid) {
-    bool any0 = false;
+    int who = -1;
     for (int id : unitIds) {
         Entity* e = findEntity(id);
         if (e && e->alive && isUnit(e->type)) {
             orderAttack(*e, tid);
-            if (e->owner == g.localPlayer) any0 = true;
+            who = e->owner;
         }
     }
-    if (any0) setStatus("Group attacking!");
+    if (who >= 0) notify(who, "Group attacking!");
 }
 
 // ============================================================
@@ -655,8 +650,7 @@ void killEntity(Entity& t) {
                 g.map[ny][nx].lootWood += sw;
                 g.map[ny][nx].lootFood += sf;
             }
-            if (t.owner == g.localPlayer)
-                setStatus(std::string(STATS[t.type].name) + " destroyed — its stores burn and scatter!");
+            notify(t.owner, std::string(STATS[t.type].name) + " destroyed — its stores burn and scatter!");
             t.storeGold = t.storeWood = 0;
             for (int k = 0; k < F_COUNT; k++) t.storeFood[k] = 0;
         }
@@ -702,7 +696,7 @@ void orderGarrison(Entity& e, int buildingId) {
     // Naval units can't board buildings or each other.
     if (isNaval(e.type)) return;
     if ((int)bld->garrison.size() >= garrisonCap(bld->type)) {
-        if (e.owner == g.localPlayer) setStatus(std::string(STATS[bld->type].name) + " is full");
+        notify(e.owner, std::string(STATS[bld->type].name) + " is full");
         return;
     }
     e.state = S_ENTERING; e.targetId = buildingId;

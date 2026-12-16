@@ -82,8 +82,6 @@ int forecastLead(int player) {
 // ------------------------------------------------------------
 // Fronts
 // ------------------------------------------------------------
-static bool skyAnnounce() { return g.players[g.localPlayer].alive; }
-
 static bool lateAutumn() { return getSeason() == AUTUMN && getSeasonProgress() > 0.5f; }
 
 // A state the season can't hold is coerced to one it can: rain freezes to
@@ -182,15 +180,14 @@ static void shiftWind() {
 }
 
 static void announceWeather() {
-    if (!skyAnnounce()) return;
     switch (g.weather) {
-        case W_RAIN:      setStatus("Rain begins."); break;
-        case W_STORM:     setStatus("A storm rolls in! Lightning stalks the rooftops."); break;
-        case W_SNOW:      setStatus("Snow begins to fall."); break;
-        case W_FOG:       setStatus("Mist rises off the water — sentries see nothing past their pikes."); break;
-        case W_SANDSTORM: setStatus("A sandstorm! Grit blinds the lookouts; arrows fall short."); break;
-        case W_BLIZZARD:  setStatus("BLIZZARD! A whiteout — troops in the open will freeze."); break;
-        default:          setStatus("The skies clear."); break;
+        case W_RAIN:      notifyAll("Rain begins."); break;
+        case W_STORM:     notifyAll("A storm rolls in! Lightning stalks the rooftops."); break;
+        case W_SNOW:      notifyAll("Snow begins to fall."); break;
+        case W_FOG:       notifyAll("Mist rises off the water — sentries see nothing past their pikes."); break;
+        case W_SANDSTORM: notifyAll("A sandstorm! Grit blinds the lookouts; arrows fall short."); break;
+        case W_BLIZZARD:  notifyAll("BLIZZARD! A whiteout — troops in the open will freeze."); break;
+        default:          notifyAll("The skies clear."); break;
     }
 }
 
@@ -240,7 +237,7 @@ void tickWeather() {
     if (fit != g.weather) {
         g.weather = fit;
         g.weatherTimer = std::min(g.weatherTimer, 300);
-        if (skyAnnounce()) setStatus(fit == W_SNOW || fit == W_BLIZZARD ? "The rain turns to snow." : "The skies clear.");
+        notifyAll(fit == W_SNOW || fit == W_BLIZZARD ? "The rain turns to snow." : "The skies clear.");
     }
 
     // Dawn fog: one roll per daybreak, only out of a clear sky.
@@ -262,7 +259,7 @@ void tickWeather() {
     // ...and the sun burns it off by mid-morning.
     if (g.weather == W_FOG && !isDawn() && !isNight() && g.tick - g.lastFogRoll > 200) {
         g.weather = W_CLEAR;
-        if (skyAnnounce()) setStatus("The mist burns off.");
+        notifyAll("The mist burns off.");
     }
 
     if (g.weatherTimer > 0) { g.weatherTimer--; return; }
@@ -301,8 +298,7 @@ void igniteBuilding(Entity& b, int chance100) {
     if (simRand() % 100 >= c) return;
     b.burnTicks = 150 + simRand() % 150;
     g.statWeather.fires++;
-    if (b.owner == g.localPlayer)
-        setStatus(std::string("FIRE! Your ") + STATS[b.type].name + " is burning — get peasants to it!");
+    notify(b.owner, std::string("FIRE! Your ") + STATS[b.type].name + " is burning — get peasants to it!");
 }
 
 // Wind direction vectors for 0..7 = N,NE,E,SE,S,SW,W,NW (screen y grows down).
@@ -355,13 +351,12 @@ void tickFire() {
         b.hp -= dmg;
         b.alertTicks = 12;
         if (b.hp <= 0) {
-            if (b.owner == g.localPlayer) setStatus(std::string("Your ") + STATS[b.type].name + " burned to the ground.");
+            notify(b.owner, std::string("Your ") + STATS[b.type].name + " burned to the ground.");
             g.statWeather.burned++;
             killEntity(b);
             continue;
         }
-        if (b.burnTicks == 0 && b.owner == g.localPlayer)
-            setStatus(std::string("The fire at your ") + STATS[b.type].name + " is out.");
+        if (b.burnTicks == 0) notify(b.owner, std::string("The fire at your ") + STATS[b.type].name + " is out.");
 
         // Spread every 50 ticks to neighbours within 2 tiles; downwind
         // neighbours are far likelier to catch. Tuned so a breeze rarely
@@ -489,14 +484,14 @@ void tickSeasonalWater() {
             raiseFlood();
             g.statWeather.floods++;
             g.flooded = 1;
-            if (skyAnnounce()) setStatus("The spring melt floods the riverbanks — the water-meadows are marsh until summer.");
+            notifyAll("The spring melt floods the riverbanks — the water-meadows are marsh until summer.");
         } else {
             g.flooded = 2;
         }
     }
     if (g.flooded == 1 && (s != SPRING || sp >= 0.85f)) {
         g.flooded = 2;
-        if (skyAnnounce()) setStatus("The floodwaters recede.");
+        notifyAll("The floodwaters recede.");
     }
     if (s == SUMMER) g.flooded = 0;   // re-arm for next spring
 
@@ -510,12 +505,12 @@ void tickSeasonalWater() {
             g.drought = 1;
             lowerRivers();
             g.statWeather.droughts++;
-            if (skyAnnounce()) setStatus("DROUGHT. The rivers run low — fords open, fields thirst, thatch is tinder.");
+            notifyAll("DROUGHT. The rivers run low — fords open, fields thirst, thatch is tinder.");
         }
     }
     if (g.drought && (weatherWet() || s != SUMMER)) {
         g.drought = 0;
-        if (skyAnnounce()) setStatus("The drought breaks.");
+        notifyAll("The drought breaks.");
     }
 
     if (g.flooded != 1) restoreSeasonal(1);

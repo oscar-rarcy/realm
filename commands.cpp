@@ -108,7 +108,6 @@ static bool farmAnchorNear(int x, int y, int player, int ignoreId, int& ax, int&
 
 void applyCommand(const Command& c) {
     if (c.player < 0 || c.player >= MAX_PLAYERS) return;
-    bool human = (c.player == g.localPlayer);
 
     switch (c.type) {
 
@@ -234,7 +233,7 @@ void applyCommand(const Command& c) {
         if (firstId >= 0) {
             clearQueued(*u);
             orderHelp(*u, firstId);
-            if (human) setStatus("Building walls...");
+            notify(c.player, "Building walls...");
         }
         break;
     }
@@ -288,7 +287,7 @@ void applyCommand(const Command& c) {
             if (r && r->alive && r->owner == OWNER_NATURE && r->type == E_HOUSE
                 && r->underConstruction) {
                 r->owner = c.player;
-                if (human) setStatus("Restoring the old house — it's yours now.");
+                notify(c.player, "Restoring the old house — it's yours now.");
                 b = r;
             }
         }
@@ -369,7 +368,7 @@ void applyCommand(const Command& c) {
         Entity* b = cmdEnt(c, c.target);
         if (!b || !isBuilding(b->type) || !inBounds(c.x, c.y)) return;
         b->rallyX = c.x; b->rallyY = c.y; b->rallySet = 1;
-        if (human) setStatus("Rally point set.");
+        notify(c.player, "Rally point set.");
         break;
     }
 
@@ -378,13 +377,13 @@ void applyCommand(const Command& c) {
         if (!b || b->type != E_GATE || b->underConstruction) return;
         if (!b->gateLocked) {
             b->gateLocked = true; b->gateOpen = true;
-            if (human) setStatus("Gate locked open");
+            notify(c.player, "Gate locked open");
         } else if (b->gateOpen) {
             b->gateOpen = false;
-            if (human) setStatus("Gate locked closed");
+            notify(c.player, "Gate locked closed");
         } else {
             b->gateLocked = false;
-            if (human) setStatus("Gate auto");
+            notify(c.player, "Gate auto");
         }
         break;
     }
@@ -393,16 +392,16 @@ void applyCommand(const Command& c) {
         if (c.units.empty()) return;
         Entity* t = cmdEnt(c, c.units[0]);
         if (!t || t->type != E_TREBUCHET) return;
-        if (t->packTicks > 0) { if (human) setStatus("Already transitioning."); return; }
+        if (t->packTicks > 0) { notify(c.player, "Already transitioning."); return; }
         int pT = (g.players[c.player].research & R_COUNTERWEIGHT) ? 25 : 40;
         if (t->packed == 1) {
             t->packed = 0; t->packTicks = pT;
             t->state = S_IDLE; t->path.clear(); t->pathIdx = 0;
-            if (human) setStatus("Deploying trebuchet...");
+            notify(c.player, "Deploying trebuchet...");
         } else {
             t->packed = 1; t->packTicks = pT;
             t->state = S_IDLE; t->targetId = -1;
-            if (human) setStatus("Packing trebuchet...");
+            notify(c.player, "Packing trebuchet...");
         }
         break;
     }
@@ -417,17 +416,17 @@ void applyCommand(const Command& c) {
         if (!r || b->type != r->building) return;
         Player& p = g.players[c.player];
         if (p.era < r->era) {
-            if (human) setStatus(std::string(r->name) + " needs the " + eraName(r->era) + " era.");
+            notify(c.player, std::string(r->name) + " needs the " + eraName(r->era) + " era.");
             return;
         }
-        if (p.research & r->bit)   { if (human) setStatus("Already researched.");  return; }
-        if (b->researching != 0)   { if (human) setStatus("Already researching."); return; }
+        if (p.research & r->bit)   { notify(c.player, "Already researched.");  return; }
+        if (b->researching != 0)   { notify(c.player, "Already researching."); return; }
         if (p.gold < r->gold || p.wood < r->wood) {
-            if (human) setStatus("Not enough resources!"); return;
+            notify(c.player, "Not enough resources!"); return;
         }
         drainStores(c.player, r->gold, r->wood, b->x, b->y);
         b->researching = r->bit; b->prodProgress = 0; b->prodTime = r->ticks;
-        if (human) setStatus(std::string("Researching ") + r->name + "...");
+        notify(c.player, std::string("Researching ") + r->name + "...");
         break;
     }
 
@@ -438,16 +437,16 @@ void applyCommand(const Command& c) {
         Player& p = g.players[c.player];
         int food, gold, wood, ticks;
         if (!eraUpCost(p.era, food, gold, wood, ticks)) {
-            if (human) setStatus("Your civilisation already stands at its height.");
+            notify(c.player, "Your civilisation already stands at its height.");
             return;
         }
-        if (b->researching != 0) { if (human) setStatus("That hall is already busy."); return; }
+        if (b->researching != 0) { notify(c.player, "That hall is already busy."); return; }
         // One advance at a time, realm-wide.
         for (auto& e : g.entities)
             if (e.alive && e.owner == c.player && e.researching == R_ERA_ADVANCE)
-                { if (human) setStatus("The era is already advancing."); return; }
+                { notify(c.player, "The era is already advancing."); return; }
         if (p.food < food || p.gold < gold || p.wood < wood) {
-            if (human) setStatus("Advancing needs " + std::to_string(food) + "f "
+            notify(c.player, "Advancing needs " + std::to_string(food) + "f "
                                  + std::to_string(gold) + "g "
                                  + (wood ? std::to_string(wood) + "w" : ""));
             return;
@@ -455,7 +454,7 @@ void applyCommand(const Command& c) {
         spendPlayerFood(c.player, food);
         drainStores(c.player, gold, wood, b->x, b->y);
         b->researching = R_ERA_ADVANCE; b->prodProgress = 0; b->prodTime = ticks;
-        if (human) setStatus(std::string("Advancing to the ") + eraName(p.era + 1) + " era...");
+        notify(c.player, std::string("Advancing to the ") + eraName(p.era + 1) + " era...");
         break;
     }
 
@@ -475,7 +474,7 @@ void applyCommand(const Command& c) {
             u.holdPosition = 0; u.retreating = 0;
             u.path = findPathFor(u, yard->x, yard->y); u.pathIdx = 0;
         }
-        if (human) setStatus("Raiders away — steal from their piles and run!");
+        notify(c.player, "Raiders away — steal from their piles and run!");
         break;
     }
 
@@ -493,13 +492,13 @@ void applyCommand(const Command& c) {
         const TradeEntry& t = table[c.arg];
         Player& p = g.players[c.player];
         if (p.gold < t.cg || p.wood < t.cw || p.food < t.cf) {
-            if (human) setStatus("Not enough resources!"); return;
+            notify(c.player, "Not enough resources!"); return;
         }
         // Pay from the piles near the market; credit the gains the same way.
         drainStores(c.player, t.cg, t.cw, b->x, b->y);
         if (t.cf) spendPlayerFood(c.player, t.cf);
         depositToNearest(c.player, t.gg, t.gw, F_GRAIN, t.gf, b->x, b->y);
-        if (human) setStatus(t.msg);
+        notify(c.player, t.msg);
         break;
     }
 
@@ -507,8 +506,8 @@ void applyCommand(const Command& c) {
         // Tavern throws a feast: 10 ale, every friendly unit nearby heals 20%.
         Entity* b = cmdEnt(c, c.target);
         if (!b || b->type != E_TAVERN || b->underConstruction) return;
-        if (b->atkCd > 0) { if (human) setStatus("The tavern is still cleaning up the last feast."); return; }
-        if (b->storeFood[F_ALE] < 10) { if (human) setStatus("Need 10 ale for a feast!"); return; }
+        if (b->atkCd > 0) { notify(c.player, "The tavern is still cleaning up the last feast."); return; }
+        if (b->storeFood[F_ALE] < 10) { notify(c.player, "Need 10 ale for a feast!"); return; }
         b->storeFood[F_ALE] -= 10;
         int fed = 0;
         for (auto& u : g.entities) {
@@ -518,7 +517,7 @@ void applyCommand(const Command& c) {
             if (u.hp < u.maxHp) { u.hp = std::min(u.maxHp, u.hp + u.maxHp/5); fed++; }
         }
         b->atkCd = 1500;
-        if (human) setStatus("A feast! " + std::to_string(fed) + " soldiers eat, drink and mend.");
+        notify(c.player, "A feast! " + std::to_string(fed) + " soldiers eat, drink and mend.");
         break;
     }
 
@@ -542,7 +541,7 @@ void applyCommand(const Command& c) {
             g.map[y][x].visible[c.player]  = true;
             g.map[y][x].explored[c.player] = true;
         }
-        if (human) setStatus("Debug: map revealed");
+        notify(c.player, "Debug: map revealed");
         break;
     }
 

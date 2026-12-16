@@ -106,7 +106,7 @@ static void resetMatchState(unsigned long long seed) {
     g.lastFogRoll = 0;   // initWeather() sets the real opening sky after mapgen
     g.buildPending = E_NONE; g.wallDragX = 0; g.wallDragY = 0;
     g.dayPhase = 0.25f; g.seasonPhase = 0.0f; g.year = 1; g.prevSeason = -1;
-    g.prevTimePhase = 0; g.attackNotifyCd = 0;
+    g.prevTimePhase = 0; g.alarmMsgTick = 0; g.frozeMsgYear = -1;
     g.returnToMenu = false;
     g.cursorByMouse = false;
     g.winterSeverity = 1;

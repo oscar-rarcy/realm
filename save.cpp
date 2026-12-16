@@ -16,7 +16,7 @@
 //   - Skips garbage corrupt files via fread return-value checks
 
 static constexpr char MAGIC[4] = {'R','L','M','2'};
-static constexpr int  SAVE_VERSION = 18; // v18: body via simstate.h visitors (no struct padding). v17: weather fronts/wind/drought/flood, Tile.seasonal, Player.hearthsCold, Entity.burnTicks
+static constexpr int  SAVE_VERSION = 19; // v19: attackNotifyCd left the sim (UI throttle). v18: body via simstate.h visitors (no struct padding). v17: weather fronts/wind/drought/flood, Tile.seasonal, Player.hearthsCold, Entity.burnTicks
 static constexpr int  MAX_ENTITIES = 100000;
 static constexpr int  MAX_VEC_LEN  = 50000;
 
@@ -200,6 +200,7 @@ bool loadGame(const char* path) {
     for (int i = 0; i < 9; i++) g.controlGroups[i].clear();
     g.mode = M_NORMAL;
     g.statusMsg.clear(); g.statusTimer = 0;
+    g.alarmMsgTick = 0; g.frozeMsgYear = -1;
     g.buildPending = E_NONE;
     g.dragging = false;
     g.groupAssignPending = false;

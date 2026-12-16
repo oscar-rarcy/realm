@@ -58,7 +58,6 @@ template<class V> void visitGameScalars(V& v) {
     v(g.dayPhase); v(g.seasonPhase);
     v(g.year);
     v(g.prevSeason); v(g.prevTimePhase);
-    v.local(g.attackNotifyCd);   // throttles the LOCAL seat's "under attack" line
     v(g.weather); v(g.weatherTimer);
     v(g.biomeChoice); v(g.layoutChoice);
     v(g.simSeed);

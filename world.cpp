@@ -284,7 +284,7 @@ void tickPrisoners() {
             p.prisoner = 0; p.owner = p.origOwner; p.origOwner = -1;
             p.morale = 40; p.state = S_IDLE; p.path.clear(); p.pathIdx = 0;
             updateSupply(captor); updateSupply(p.owner);
-            if (p.owner == g.localPlayer) setStatus("A captured soldier breaks free!");
+            notify(p.owner, "A captured soldier breaks free!");
             continue;
         }
         // March to the captor's nearest hold; ransom on arrival.
@@ -299,7 +299,7 @@ void tickPrisoners() {
         if (bestD <= 2) {
             const int ransom = 25;
             g.players[p.owner].gold += ransom;
-            if (p.owner == g.localPlayer) setStatus("Prisoner ransomed: +25 gold.");
+            notify(p.owner, "Prisoner ransomed: +25 gold.");
             int captor = p.owner, orig = p.origOwner;
             p.alive = false; p.state = S_DEAD; p.prisoner = 0;
             updateSupply(captor); if (orig >= 0) updateSupply(orig);
@@ -399,10 +399,8 @@ void tickChurches() {
                     u.state = S_IDLE; u.path.clear(); u.pathIdx = 0;
                     updateSupply(oldOwner);
                     updateSupply(ch.owner);
-                    if (ch.owner == g.localPlayer)
-                        setStatus(std::string(STATS[u.type].name) + " converted to your cause!");
-                    else if (oldOwner == g.localPlayer)
-                        setStatus("A unit has been turned against you!");
+                    notify(ch.owner, std::string(STATS[u.type].name) + " converted to your cause!");
+                    notify(oldOwner, "A unit has been turned against you!");
                 }
             } else {
                 if (u.convertTicks > 0) u.convertTicks--;  // slow decay when out of range
@@ -447,59 +445,51 @@ static void applyWinter() {
         if (e.type != E_DEER && e.type != E_SHEEP && e.type != E_BOAR) continue;
         if (simRand() % 100 < cullPct) killEntity(e);
     }
-    if (g.players[g.localPlayer].alive) {
-        if      (g.winterSeverity == 2) setStatus("A BRUTAL winter descends. The land turns to iron — pray your granaries hold.");
-        else if (g.winterSeverity == 0) setStatus("Winter falls — a mild one, mercifully.");
-        else                            setStatus("Winter falls. The land freezes over.");
-        // Ice-locked fleets are worth a separate warning if anyone owns boats.
-        for (auto& e : g.entities)
-            if (e.alive && e.owner == g.localPlayer && isNaval(e.type))
-                { setStatus("The waters freeze — your fleet is ice-locked until spring."); break; }
-    }
+    if      (g.winterSeverity == 2) notifyAll("A BRUTAL winter descends. The land turns to iron — pray your granaries hold.");
+    else if (g.winterSeverity == 0) notifyAll("Winter falls — a mild one, mercifully.");
+    else                            notifyAll("Winter falls. The land freezes over.");
+    // Ice-locked fleets are worth a separate warning to anyone who owns boats.
+    bool warnedFleet[MAX_PLAYERS] = {};
+    for (auto& e : g.entities)
+        if (e.alive && e.owner < MAX_PLAYERS && isNaval(e.type) && !warnedFleet[e.owner]) {
+            warnedFleet[e.owner] = true;
+            notify(e.owner, "The waters freeze — your fleet is ice-locked until spring.");
+        }
 }
 
 void tickSeasons() {
-    // Decrement the under-attack notification cooldown once per tick.
-    if (g.attackNotifyCd > 0) g.attackNotifyCd--;
-
     // Season transitions.
     int s = (int)getSeason();
     if (s != g.prevSeason) {
         if (s == WINTER) applyWinter();
-        if (g.players[g.localPlayer].alive) {
-            if (s == SPRING && g.prevSeason == WINTER)
-                setStatus("The frost retreats. Mud season — heavy wheels will struggle till summer.");
-            else if (s == SUMMER)
-                setStatus("Summer is upon the realm. Long days, dry roads — campaign season.");
-            else if (s == AUTUMN)
-                setStatus("Autumn descends. The great harvest begins — granaries fill, raiders watch.");
-        }
+        if (s == SPRING && g.prevSeason == WINTER)
+            notifyAll("The frost retreats. Mud season — heavy wheels will struggle till summer.");
+        else if (s == SUMMER)
+            notifyAll("Summer is upon the realm. Long days, dry roads — campaign season.");
+        else if (s == AUTUMN)
+            notifyAll("Autumn descends. The great harvest begins — granaries fill, raiders watch.");
         g.prevSeason = s;
     }
 
     // Mid-winter hard freeze: rivers become marching routes at 25% progress.
-    // (Static announce-once flag is presentation only — a save/load mid-winter
-    // just repeats the horn, it can't desync anything.)
-    if (g.players[g.localPlayer].alive) {
-        static bool frozeAnnounced = false;
-        if (s == WINTER && getSeasonProgress() > 0.25f && !frozeAnnounced) {
-            setStatus("The rivers freeze solid. New paths open across the ice.");
-            frozeAnnounced = true;
-        }
-        if (s != WINTER) frozeAnnounced = false;
+    // (Announce-once flag is presentation only — a save/load mid-winter just
+    // repeats the horn, it can't desync anything.)
+    if (s == WINTER && getSeasonProgress() > 0.25f && g.frozeMsgYear != g.year) {
+        notifyAll("The rivers freeze solid. New paths open across the ice.");
+        g.frozeMsgYear = g.year;
     }
 
     // Time-of-day transitions (fire once per phase crossing, not every tick).
-    if (g.players[g.localPlayer].alive) {
+    {
         int phase;
         if (isDawn())       phase = 3;
         else if (isDusk())  phase = 1;
         else if (isNight()) phase = 2;
         else                phase = 0; // day
         if (phase != g.prevTimePhase) {
-            if      (phase == 3) setStatus("Dawn breaks. The realm stirs to life.");
-            else if (phase == 1) setStatus("Evening falls. The shadows lengthen.");
-            else if (phase == 2) setStatus("Night. Stars keep watch over the sleeping land.");
+            if      (phase == 3) notifyAll("Dawn breaks. The realm stirs to life.");
+            else if (phase == 1) notifyAll("Evening falls. The shadows lengthen.");
+            else if (phase == 2) notifyAll("Night. Stars keep watch over the sleeping land.");
             // No message for plain day — players see it clearly.
             g.prevTimePhase = phase;
         }
@@ -565,7 +555,7 @@ void tickWinter() {
                     if (e.hp <= 0) killEntity(e);
                     if (++hits >= starve) break;
                 }
-                if (p == g.localPlayer) setStatus("Starvation! Units are losing health.");
+                notify(p, "Starvation! Units are losing health.");
             }
         }
         // Firewood: every hearth burns wood each cycle. Run dry and the
@@ -578,12 +568,11 @@ void tickWinter() {
                 if (b.alive && b.owner == p && (b.type == E_TOWNHALL || b.type == E_CASTLE)) { ax = b.x; ay = b.y; break; }
             if (pl.wood >= fire) {
                 drainStores(p, 0, fire, ax, ay);
-                if (pl.hearthsCold && p == g.localPlayer) setStatus("Wood on the fires again — the hearths are warm.");
+                if (pl.hearthsCold) notify(p, "Wood on the fires again — the hearths are warm.");
                 pl.hearthsCold = 0;
             } else {
                 drainStores(p, 0, pl.wood, ax, ay);
-                if (!pl.hearthsCold && p == g.localPlayer)
-                    setStatus("The woodpiles are empty — hearths go cold! Troops away from home will freeze.");
+                if (!pl.hearthsCold) notify(p, "The woodpiles are empty — hearths go cold! Troops away from home will freeze.");
                 pl.hearthsCold = 1;
                 g.statWeather.coldCycles++;
             }
@@ -610,8 +599,8 @@ void tickWinter() {
                 if (sheltered) continue;
                 e.hp -= frost;
                 if (e.hp <= 0) killEntity(e);
-                else if (p == g.localPlayer && !warned) {
-                    setStatus("Frostbite! Troops far from shelter are freezing.");
+                else if (!warned) {
+                    notify(p, "Frostbite! Troops far from shelter are freezing.");
                     warned = true;
                 }
             }
@@ -844,20 +833,22 @@ void checkWin() {
             for (int p = 0; p < MAX_PLAYERS; p++)
                 if (g.players[p].alive && held[p] * 2 > total) leader = p;
         if (leader != g.siteHoldOwner) {
-            if (leader >= 0)
-                setStatus(std::string(leader == g.localPlayer ? "You hold" : (std::string("The ") + CIVS[g.players[leader].civ].name + " (P" + std::to_string(leader+1) + ") hold"))
-                          + " the sacred sites! The realm submits in "
-                          + std::to_string(SITE_HOLD_TICKS * TICK_MS / 60000) + " minutes — break their grip!");
-            else if (g.siteHoldOwner >= 0)
-                setStatus("The grip on the sacred sites is broken.");
+            if (leader >= 0) {
+                std::string tail = " the sacred sites! The realm submits in "
+                                 + std::to_string(SITE_HOLD_TICKS * TICK_MS / 60000) + " minutes — break their grip!";
+                notify(leader, "You hold" + tail);
+                notifyOthers(leader, std::string("The ") + CIVS[g.players[leader].civ].name + " (P" + std::to_string(leader+1) + ") hold" + tail);
+            } else if (g.siteHoldOwner >= 0)
+                notifyAll("The grip on the sacred sites is broken.");
             g.siteHoldOwner = leader;
             g.siteHoldTicks = 0;
         } else if (leader >= 0) {
             int before = g.siteHoldTicks;
             g.siteHoldTicks += 100;   // checkWin cadence
-            if (before < SITE_HOLD_TICKS/2 && g.siteHoldTicks >= SITE_HOLD_TICKS/2)
-                setStatus(std::string(leader == g.localPlayer ? "Your" : "The enemy's")
-                          + " claim on the sites is half sworn — the bells grow louder!");
+            if (before < SITE_HOLD_TICKS/2 && g.siteHoldTicks >= SITE_HOLD_TICKS/2) {
+                notify(leader, "Your claim on the sites is half sworn — the bells grow louder!");
+                notifyOthers(leader, "The enemy's claim on the sites is half sworn — the bells grow louder!");
+            }
             if (g.siteHoldTicks >= SITE_HOLD_TICKS) {
                 if (g.statWinTick == 0) { g.statWinTick = g.tick; g.statWinKind = 2; }
                 g.winner = leader; g.mode = M_GAME_OVER;
@@ -869,5 +860,9 @@ void checkWin() {
     // fight each other. With two humans the fallen one spectates to the end
     // (halting the sim locally would stall the opponent's lockstep).
     bool soloHuman = g.humanMask != 0 && (g.humanMask & (g.humanMask - 1)) == 0;
-    if (soloHuman && !g.players[g.localPlayer].alive) { g.winner = -1; g.mode = M_GAME_OVER; }
+    if (soloHuman) {
+        int human = 0;
+        while (!((g.humanMask >> human) & 1)) human++;   // the one human seat
+        if (!g.players[human].alive) { g.winner = -1; g.mode = M_GAME_OVER; }
+    }
 }

@@ -126,6 +126,21 @@ void setStatus(const std::string& msg) {
     }
 }
 
+void notify(int owner, const std::string& msg) {
+    if (owner == g.localPlayer) setStatus(msg);
+}
+void notifyAll(const std::string& msg) { setStatus(msg); }
+void notifyOthers(int exceptOwner, const std::string& msg) {
+    if (exceptOwner != g.localPlayer) setStatus(msg);
+}
+// Alarms ("under attack") share one cooldown so a long siege doesn't bury
+// every other message. The cooldown is this machine's, not the sim's.
+void notifyThrottled(int owner, const std::string& msg, int cooldownTicks) {
+    if (owner != g.localPlayer || g.tick < g.alarmMsgTick) return;
+    setStatus(msg);
+    g.alarmMsgTick = g.tick + cooldownTicks;
+}
+
 // ============================================================
 // STOCKPILES — wealth physically lives at depot buildings (DF lite).
 // Player.gold/wood/food remain the cached totals every cost check reads;
@@ -564,13 +579,13 @@ static void beginRout(Entity& e) {
         e.path = findPathFor(e, haven->x, haven->y); e.pathIdx = 0;
         e.targetX = haven->x; e.targetY = haven->y;
     } else { e.path.clear(); e.pathIdx = 0; }
-    if (e.owner == g.localPlayer)      setStatus("Your men are breaking — rally them!");
+    notify(e.owner, "Your men are breaking — rally them!");
     // Tally routs per side in a short window for the "broke their line" flash.
     if (e.owner < MAX_PLAYERS) {
         if (g.tick - g.routFlashTick > 20 || e.owner != g.routFlashOwner) {
             g.routFlashTick = g.tick; g.routFlashOwner = e.owner; g.routFlashCount = 0;
         }
-        if (++g.routFlashCount == 3 && e.owner != g.localPlayer) setStatus("You broke their line!");
+        if (++g.routFlashCount == 3) notifyOthers(e.owner, "You broke their line!");
     }
 }
 
@@ -589,8 +604,8 @@ static void capture(Entity& e) {
     e.state = S_IDLE; e.routTicks = 0; e.captureTicks = 0; e.morale = 0;
     e.path.clear(); e.pathIdx = 0; e.targetId = -1; e.holdPosition = 0;
     updateSupply(oldOwner); updateSupply(e.owner);
-    if (captor->owner == g.localPlayer) setStatus("Prisoner taken!");
-    else if (oldOwner == g.localPlayer) setStatus("One of your soldiers was captured!");
+    notify(captor->owner, "Prisoner taken!");
+    notify(oldOwner, "One of your soldiers was captured!");
 }
 
 // ============================================================
@@ -706,8 +721,7 @@ void tickEntity(Entity& e) {
           Player& sp = g.players[e.owner];
           if (sp.supply + STATS[e.producing].supplyUsed > sp.supplyMax) {
             e.prodProgress = e.prodTime;
-            if (e.owner == g.localPlayer && (g.tick + e.id) % 100 == 0)
-                setStatus("Trained unit waiting on supply — build more houses!");
+            if ((g.tick + e.id) % 100 == 0) notify(e.owner, "Trained unit waiting on supply — build more houses!");
           } else {
             auto& bs = STATS[e.type]; bool placed = false;
             bool produceNaval = isNaval(e.producing);
@@ -741,7 +755,7 @@ void tickEntity(Entity& e) {
                 }
                 EntityType justTrained = e.producing;
                 e.producing = E_NONE; e.state = S_IDLE;
-                if (e.owner==g.localPlayer) setStatus(std::string(STATS[justTrained].name) + " is ready.");
+                notify(e.owner, std::string(STATS[justTrained].name) + " is ready.");
                 // Pop the next queued unit straight into production.
                 if (!e.queue.empty()) {
                     EntityType next = (EntityType)e.queue.front();
@@ -765,18 +779,16 @@ void tickEntity(Entity& e) {
                 if (p.era < ERA_STRONGHOLD) p.era++;
                 if (e.owner < MAX_PLAYERS && p.era < ERA_COUNT)
                     g.statEraTick[e.owner][p.era] = g.tick;   // chart annotation
-                if (e.owner == g.localPlayer)
-                    setStatus(std::string("You enter the ") + eraName(p.era) + " era!");
-                else
-                    setStatus(std::string("The ") + CIVS[p.civ].name + " (P" + std::to_string(e.owner + 1)
+                notify(e.owner, std::string("You enter the ") + eraName(p.era) + " era!");
+                notifyOthers(e.owner, std::string("The ") + CIVS[p.civ].name + " (P" + std::to_string(e.owner + 1)
                               + ") enter the " + eraName(p.era) + " era!");
             } else {
                 g.players[e.owner].research |= bit;
-                if (e.owner == g.localPlayer) {
+                {
                     int n = 0; const ResearchDef* tbl = researchTable(n);
                     for (int i = 0; i < n; i++)
                         if (tbl[i].bit == bit)
-                            setStatus(std::string(tbl[i].name) + " researched — " + tbl[i].effect + "!");
+                            notify(e.owner, std::string(tbl[i].name) + " researched — " + tbl[i].effect + "!");
                 }
             }
         }
@@ -796,7 +808,7 @@ void tickEntity(Entity& e) {
             e.hp += 2;
             if (e.hp >= e.maxHp) {
                 e.hp = e.maxHp; e.underConstruction = false; updateSupply(e.owner);
-                if (e.owner==g.localPlayer) setStatus(std::string(STATS[e.type].name) + " complete!");
+                notify(e.owner, std::string(STATS[e.type].name) + " complete!");
                 // A finished bridge becomes terrain: the scaffold entity goes
                 // away and the tile itself turns into a fast, land-passable
                 // span (T_BRIDGE survives winter — it isn't water anymore).
@@ -840,8 +852,7 @@ void tickEntity(Entity& e) {
         if (e.packTicks > 0) {
             e.packTicks--;
             if (e.packTicks == 0) {
-                if (e.owner == g.localPlayer)
-                    setStatus(e.packed ? "Trebuchet packed." : "Trebuchet deployed.");
+                notify(e.owner, e.packed ? "Trebuchet packed." : "Trebuchet deployed.");
             }
             return;
         }
@@ -924,7 +935,7 @@ void tickEntity(Entity& e) {
                     e.state = S_RETURNING; e.targetId = dep->id;
                     e.targetX = dep->x; e.targetY = dep->y;
                     e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-                    if (e.owner == g.localPlayer) setStatus("Plunder! Hauling stolen stores home.");
+                    notify(e.owner, "Plunder! Hauling stolen stores home.");
                 }
                 break;
             }
@@ -1056,10 +1067,7 @@ void tickEntity(Entity& e) {
                     if (o.hp <= 0) killEntity(o);
                 }
             }
-            if (t->owner == g.localPlayer && g.attackNotifyCd == 0) {
-                setStatus("A sapper charge rocks your walls!");
-                g.attackNotifyCd = 200;
-            }
+            notifyThrottled(t->owner, "A sapper charge rocks your walls!", 200);
             killEntity(e);
             if (t->hp <= 0 && t->alive) killEntity(*t);
             break;
@@ -1108,10 +1116,7 @@ void tickEntity(Entity& e) {
                         t->x = kx; t->y = ky; t->path.clear(); t->pathIdx = 0;
                     }
                 }
-                if (t->owner == g.localPlayer && g.attackNotifyCd == 0 && t->type != E_NONE) {
-                    setStatus("Your people are under attack!");
-                    g.attackNotifyCd = 200;
-                }
+                if (t->type != E_NONE) notifyThrottled(t->owner, "Your people are under attack!", 200);
                 if (isRanged(e.type)) {
                     // Siege engines hurl boulders; everything else looses bolts/arrows.
                     char pc = (e.type==E_CATAPULT) ? 'o'
@@ -1155,10 +1160,10 @@ void tickEntity(Entity& e) {
                             e.state = S_RETURNING;
                             e.targetId = dep->id; e.targetX = dep->x; e.targetY = dep->y;
                             e.path = findPathFor(e, dep->x, dep->y); e.pathIdx = 0;
-                            if (e.owner==g.localPlayer) setStatus(std::string("Hunted! Hauling ") + std::to_string(food) + " food.");
+                            notify(e.owner, std::string("Hunted! Hauling ") + std::to_string(food) + " food.");
                         } else {
                             e.carrying = 0; e.state = S_IDLE;
-                            if (e.owner==g.localPlayer) setStatus("Killed game but no Mill/TC nearby — meat wasted.");
+                            notify(e.owner, "Killed game but no Mill/TC nearby — meat wasted.");
                         }
                     } else {
                         // Non-peasant kills (e.g. militia defending base) waste the carcass.
@@ -1177,7 +1182,7 @@ void tickEntity(Entity& e) {
             // that left its throw. Stand down; pack (D) to reposition.
             if (e.type == E_TREBUCHET) {
                 e.state = S_IDLE; e.targetId = -1;
-                if (e.owner == g.localPlayer) setStatus("Target out of range — pack the trebuchet (D) to move.");
+                notify(e.owner, "Target out of range — pack the trebuchet (D) to move.");
                 break;
             }
             // Re-path if our path is exhausted OR target wandered away from its end.
@@ -1277,13 +1282,9 @@ void tickEntity(Entity& e) {
             if (e.owner <= MAX_PLAYERS) g.statRaids[e.owner]++;
             e.rallyX = -1; e.rallyY = -1;                     // no auto-resume after dropoff
             e.state = S_RETURNING; e.targetId = -1;           // S_RETURNING finds our depot
-            if (yard->owner == g.localPlayer && g.attackNotifyCd == 0) {
-                setStatus("Raiders are plundering your Stockyard!");
-                g.attackNotifyCd = 100;
-            } else if (e.owner == g.localPlayer) {
-                setStatus(std::string("Plundered ") + std::to_string(take)
-                          + (kind==0 ? " gold" : kind==1 ? " wood" : " food") + " — run for home!");
-            }
+            notifyThrottled(yard->owner, "Raiders are plundering your Stockyard!", 100);
+            notify(e.owner, std::string("Plundered ") + std::to_string(take)
+                   + (kind==0 ? " gold" : kind==1 ? " wood" : " food") + " — run for home!");
         } else {
             moveAlongPath(e);
             if (e.path.empty() && (g.tick + e.id) % 10 == 0) {
@@ -1320,14 +1321,14 @@ void tickEntity(Entity& e) {
                             e.gatherType = 3; e.foodKind = bestKind;
                         }
                         e.carrying = take;
-                        if (e.owner == g.localPlayer) setStatus("Wagon loaded — right-click another depot to deliver.");
-                    } else if (e.owner == g.localPlayer) setStatus("Nothing stored here to load.");
+                        notify(e.owner, "Wagon loaded — right-click another depot to deliver.");
+                    } else notify(e.owner, "Nothing stored here to load.");
                 } else {
                     if      (e.gatherType == 0) { p.gold += e.carrying; dep->storeGold += e.carrying; }
                     else if (e.gatherType == 1) { p.wood += e.carrying; dep->storeWood += e.carrying; }
                     else                        addFood(e.owner, e.foodKind, e.carrying, dep);
                     e.carrying = 0;
-                    if (e.owner == g.localPlayer) setStatus("Wagon unloaded.");
+                    notify(e.owner, "Wagon unloaded.");
                 }
                 e.state = S_IDLE;
             } else {
@@ -1414,15 +1415,15 @@ void tickEntity(Entity& e) {
                 e.state = S_GARRISONED;
                 e.x = bld->x; e.y = bld->y;
                 e.path.clear(); e.pathIdx = 0; e.stuckTicks = 0;
-                if (e.owner == g.localPlayer) setStatus(std::string("Garrisoned in ") + STATS[bld->type].name);
+                notify(e.owner, std::string("Garrisoned in ") + STATS[bld->type].name);
                 // First unit into a neutral claimable claims it; it reverts
                 // when the last one leaves.
                 if (isClaimable(bld->type) && bld->owner != e.owner) {
                     bld->owner = e.owner;
-                    if (e.owner == g.localPlayer) setStatus(std::string(STATS[bld->type].name) + " claimed — your banner flies here.");
+                    notify(e.owner, std::string(STATS[bld->type].name) + " claimed — your banner flies here.");
                 }
             } else {
-                if (e.owner == g.localPlayer) setStatus(std::string(STATS[bld->type].name) + " is full");
+                notify(e.owner, std::string(STATS[bld->type].name) + " is full");
                 e.state = S_IDLE;
             }
         } else {

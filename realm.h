@@ -398,7 +398,6 @@ struct Game {
     int year;             // campaign year; seasonPhase wraps at 4.0, this counts the wraps
     int prevSeason;       // for detecting season transitions
     int prevTimePhase;    // 0=day 1=dusk 2=night 3=dawn; for transition messages
-    int attackNotifyCd;  // ticks until next "Under attack" message is allowed
     int weather;          // current Weather state
     int weatherTimer;     // ticks until nextWeather arrives
     // Weather front (weather.cpp) — all SIM STATE (saved + hashed):
@@ -464,6 +463,8 @@ struct Game {
     int humanMask = 1;
     std::vector<Command> pendingCmds; // local player's queued commands; applied at tick start
     std::vector<std::string> eventLog; // rolling recent-events feed (UI only; not saved/hashed)
+    int alarmMsgTick = 0;  // notifyThrottled: next tick an alarm may show (UI only)
+    int frozeMsgYear = -1; // year the "rivers freeze" line was shown (UI only)
     // Top-bar "Idle:" readout doubles as a click target (AoE2 idle-vill
     // button). Geometry stashed by renderUI for input's mouse hit-test.
     int idleBtnX = -1, idleBtnW = 0;
@@ -522,7 +523,14 @@ bool    isPassableWater(int x,int y);
 bool    canStep(int fx,int fy,int tx,int ty,bool naval);
 bool    isDetectedBy(int x,int y,int observerOwner);
 bool    isConcealing();
-void    setStatus(const std::string& msg);
+void    setStatus(const std::string& msg);   // UI only — sim code uses notify*
+// Sim → player messages. The sim says WHO a message is for; this machine
+// shows it only if that's its seat (g.localPlayer). Sim code must never
+// read g.localPlayer or call setStatus — it can't know which seat is local.
+void    notify(int owner, const std::string& msg);
+void    notifyAll(const std::string& msg);                    // world events
+void    notifyOthers(int exceptOwner, const std::string& msg); // everyone but one seat
+void    notifyThrottled(int owner, const std::string& msg, int cooldownTicks); // alarms
 Entity* findEntity(int id);
 Entity* findDepot(Entity& e);
 Entity* entityAt(int x,int y);

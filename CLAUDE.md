@@ -75,9 +75,12 @@ REALM_NET_PAUSE_TEST=1 ./realm --net-host 3000 1  # 12s mid-match stall must sur
 - The SDL shim synthesizes mouse-position reports every 30ms — never
   treat a bare position report as user intent (see the cursor-drift fix
   in input.cpp).
-- Mixed-seat rule: anything only the local player should see is gated on
-  `g.localPlayer` / `g.humanMask`, never literal `0` — grep for the
-  patterns before adding messages.
+- Mixed-seat rule: sim code (entity/combat/commands/world/weather/ai)
+  never reads `g.localPlayer` and never calls `setStatus`. Messages go
+  through `notify(owner, …)` / `notifyAll` / `notifyOthers` /
+  `notifyThrottled`; the UI decides what this machine's seat sees. A sim
+  branch on the local seat makes MP machines diverge (it once froze
+  `prevTimePhase` for a dead player).
 
 ## Workflow expectations (user preference)
 
