@@ -106,11 +106,328 @@ static bool farmAnchorNear(int x, int y, int player, int ignoreId, int& ax, int&
     return best > 0;
 }
 
+// ---- One handler per command (applyCommand dispatches below) ----
+
+static void cmdAttack(const Command& c) {
+    Entity* t = findEntity(c.target);
+    if (!t || !t->alive || t->owner == c.player) return;
+    std::vector<int> ids = cmdUnits(c);
+    for (int id : ids) clearQueued(*findEntity(id));
+    if (ids.size() > 1 && !c.arg) orderGroupAttack(ids, c.target);
+    else for (int id : ids) {
+        Entity& u = *findEntity(id);
+        orderAttack(u, c.target);
+        if (c.arg) u.attackMove = 1;  // wave dispatch: keep engaging en route
+    }
+}
+
+static void cmdGather(const Command& c) {
+    if (!inBounds(c.x, c.y)) return;
+    std::vector<int> ids = cmdUnits(c);
+    // Same-kind classifier so a mass-assign can fan the group out to
+    // neighbouring resource tiles (AoE2-style) instead of stacking on one.
+    auto resClass = [](Terrain t) -> int {
+        if (t == T_GOLD)                                                return 0;
+        if (t==T_FOREST||t==T_PINE||t==T_PALM||t==T_DEAD_TREE)          return 1;
+        if (t == T_FISH)                                               return 2;
+        if (t == T_BERRY)                                              return 3;
+        return -1;
+    };
+    int cls = resClass(g.map[c.y][c.x].terrain);
+    auto gatherAllAtTarget = [&]() {
+        for (int id : ids) { Entity& u = *findEntity(id); clearQueued(u); orderGather(u, c.x, c.y); }
+    };
+    if (ids.size() <= 1 || cls < 0) { gatherAllAtTarget(); return; }
+
+    // Collect same-class resource tiles around the click, nearest-first.
+    int owner = findEntity(ids[0])->owner;
+    struct Cand { int x, y, d; };
+    std::vector<Cand> cand;
+    const int R = 7;
+    for (int dy = -R; dy <= R; dy++) for (int dx = -R; dx <= R; dx++) {
+        int nx = c.x+dx, ny = c.y+dy;
+        if (!inBounds(nx,ny)) continue;
+        if (owner >= 0 && owner < OWNER_NATURE && !g.map[ny][nx].explored[owner]) continue;
+        if (g.map[ny][nx].resources <= 0) continue;
+        if (resClass(g.map[ny][nx].terrain) != cls) continue;
+        cand.push_back({nx, ny, std::abs(dx) + std::abs(dy)});
+    }
+    if (cand.empty()) { gatherAllAtTarget(); return; }
+    std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) {
+        return a.d != b.d ? a.d < b.d : (a.y != b.y ? a.y < b.y : a.x < b.x);
+    });
+    // Fill nearest tiles first up to a soft cap before spilling to farther
+    // ones — keeps the group clustered around the click but not stacked.
+    std::vector<int> load(cand.size(), 0);
+    int cap = 1;
+    for (int id : ids) {
+        Entity& u = *findEntity(id);
+        int pick = -1;
+        while (pick < 0) {
+            for (size_t k = 0; k < cand.size(); k++) if (load[k] < cap) { pick = (int)k; break; }
+            if (pick < 0) cap++;
+        }
+        load[pick]++;
+        clearQueued(u);
+        orderGather(u, cand[pick].x, cand[pick].y);
+    }
+}
+
+static void cmdBuildWall(const Command& c) {
+    if (c.units.empty()) return;
+    Entity* u = cmdEnt(c, c.units[0]);
+    if (!u || u->type != E_PEASANT) return;
+    if (!inBounds(c.x, c.y) || !inBounds(c.x2, c.y2)) return;
+    Player& p = g.players[c.player];
+    // Bresenham line of wall segments; each costs wood, skipping blocked tiles.
+    int x0 = c.x, y0 = c.y, x1 = c.x2, y1 = c.y2;
+    int dx = std::abs(x1-x0), sx = x0<x1 ? 1 : -1;
+    int dy = -std::abs(y1-y0), sy = y0<y1 ? 1 : -1;
+    int err = dx+dy, firstId = -1;
+    while (true) {
+        if (canPlace(E_WALL, x0, y0, c.player) && p.wood >= STATS[E_WALL].costWood) {
+            drainStores(c.player, 0, STATS[E_WALL].costWood, x0, y0);
+            int wid = spawnEntity(E_WALL, c.player, x0, y0, false);
+            if (firstId < 0) firstId = wid;
+        }
+        if (x0==x1 && y0==y1) break;
+        int e2 = 2*err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+    if (firstId >= 0) {
+        clearQueued(*u);
+        orderHelp(*u, firstId);
+        notify(c.player, "Building walls...");
+    }
+}
+
+static void cmdSowFarm(const Command& c) {
+    if (c.units.empty() || !inBounds(c.x, c.y)) return;
+    if (g.map[c.y][c.x].terrain != T_WHEAT) return;
+    // One field per peasant. The first anchor is chosen exactly as the
+    // single-unit order always was (old replays reproduce); the rest of
+    // the group tiles the meadow outward. Sites spawned earlier in the
+    // loop block later anchors via canPlace, so fields never overlap.
+    // When the meadow is full, leftover hands help raise the newest
+    // field and tend it once it stands.
+    int lastFid = -1;
+    for (int uid : c.units) {
+        Entity* u = cmdEnt(c, uid);
+        if (!u || u->type != E_PEASANT) continue;
+        int ax, ay;
+        bool found = (lastFid < 0)
+                   ? farmAnchorFor(c.x, c.y, c.player, u->id, ax, ay)
+                   : farmAnchorNear(c.x, c.y, c.player, u->id, ax, ay);
+        if (found) {
+            lastFid = spawnEntity(E_FARM, c.player, ax, ay, true);
+            clearQueued(*u);
+            orderHelp(*u, lastFid);
+        } else if (lastFid >= 0) {
+            clearQueued(*u);
+            orderHelp(*u, lastFid);
+        }
+    }
+}
+
+static void cmdHelp(const Command& c) {
+    if (c.units.empty()) return;
+    Entity* u = cmdEnt(c, c.units[0]);
+    Entity* b = cmdEnt(c, c.target);
+    // Abandoned village houses: a derelict neutral shell is claimed the
+    // moment a peasant starts repairing it — half the work is done, and
+    // the timber costs nothing but the labour.
+    if (!b && u) {
+        Entity* r = findEntity(c.target);
+        if (r && r->alive && r->owner == OWNER_NATURE && r->type == E_HOUSE
+            && r->underConstruction) {
+            r->owner = c.player;
+            notify(c.player, "Restoring the old house — it's yours now.");
+            b = r;
+        }
+    }
+    if (!u || u->type != E_PEASANT || !b || !isBuilding(b->type)) return;
+    clearQueued(*u);
+    orderHelp(*u, c.target);
+}
+
+static void cmdGarrison(const Command& c) {
+    // Own buildings/transports — or a neutral claimable (capturable).
+    Entity* b = cmdEnt(c, c.target);
+    if (!b) {
+        Entity* r = findEntity(c.target);
+        if (r && r->alive && isClaimable(r->type) && r->owner == OWNER_NATURE) b = r;
+    }
+    if (!b || b->underConstruction || !canGarrisonIn(b->type)) return;
+    for (int id : cmdUnits(c)) {
+        Entity& u = *findEntity(id);
+        if (u.type == E_CATAPULT || u.type == E_TREBUCHET) continue;
+        clearQueued(u);
+        orderGarrison(u, c.target);
+    }
+}
+
+static void cmdPatrol(const Command& c) {
+    if (!inBounds(c.x, c.y)) return;
+    for (int id : cmdUnits(c, /*landOnly=*/true)) {
+        Entity& u = *findEntity(id);
+        if (u.x == c.x && u.y == c.y) continue; // no-op patrol
+        int homeX = u.x, homeY = u.y;
+        u.waypoints.clear();
+        u.holdPosition = 0; u.retreating = 0;
+        orderMove(u, c.x, c.y);                 // outbound leg starts immediately
+        u.waypoints.push_back({homeX, homeY});  // then back home...
+        u.waypoints.push_back({c.x, c.y});      // ...then out again; patrolMode re-queues forever
+        u.patrolMode = true;
+    }
+}
+
+static void cmdGate(const Command& c) {
+    Entity* b = cmdEnt(c, c.target);
+    if (!b || b->type != E_GATE || b->underConstruction) return;
+    if (!b->gateLocked) {
+        b->gateLocked = true; b->gateOpen = true;
+        notify(c.player, "Gate locked open");
+    } else if (b->gateOpen) {
+        b->gateOpen = false;
+        notify(c.player, "Gate locked closed");
+    } else {
+        b->gateLocked = false;
+        notify(c.player, "Gate auto");
+    }
+}
+
+static void cmdPack(const Command& c) {
+    if (c.units.empty()) return;
+    Entity* t = cmdEnt(c, c.units[0]);
+    if (!t || t->type != E_TREBUCHET) return;
+    if (t->packTicks > 0) { notify(c.player, "Already transitioning."); return; }
+    int pT = (g.players[c.player].research & R_COUNTERWEIGHT) ? 25 : 40;
+    if (t->packed == 1) {
+        t->packed = 0; t->packTicks = pT;
+        t->state = S_IDLE; t->path.clear(); t->pathIdx = 0;
+        notify(c.player, "Deploying trebuchet...");
+    } else {
+        t->packed = 1; t->packTicks = pT;
+        t->state = S_IDLE; t->targetId = -1;
+        notify(c.player, "Packing trebuchet...");
+    }
+}
+
+static void cmdResearch(const Command& c) {
+    Entity* b = cmdEnt(c, c.target);
+    if (!b || b->underConstruction) return;
+    int n = 0;
+    const ResearchDef* table = researchTable(n);
+    const ResearchDef* r = nullptr;
+    for (int i = 0; i < n; i++) if (table[i].bit == c.arg) { r = &table[i]; break; }
+    if (!r || b->type != r->building) return;
+    Player& p = g.players[c.player];
+    if (p.era < r->era) {
+        notify(c.player, std::string(r->name) + " needs the " + eraName(r->era) + " era.");
+        return;
+    }
+    if (p.research & r->bit)   { notify(c.player, "Already researched.");  return; }
+    if (b->researching != 0)   { notify(c.player, "Already researching."); return; }
+    if (p.gold < r->gold || p.wood < r->wood) {
+        notify(c.player, "Not enough resources!"); return;
+    }
+    drainStores(c.player, r->gold, r->wood, b->x, b->y);
+    b->researching = r->bit; b->prodProgress = 0; b->prodTime = r->ticks;
+    notify(c.player, std::string("Researching ") + r->name + "...");
+}
+
+static void cmdEraUp(const Command& c) {
+    // The match arc: a long, expensive upgrade at the TC/Castle.
+    Entity* b = cmdEnt(c, c.target);
+    if (!b || (b->type != E_TOWNHALL && b->type != E_CASTLE) || b->underConstruction) return;
+    Player& p = g.players[c.player];
+    int food, gold, wood, ticks;
+    if (!eraUpCost(p.era, food, gold, wood, ticks)) {
+        notify(c.player, "Your civilisation already stands at its height.");
+        return;
+    }
+    if (b->researching != 0) { notify(c.player, "That hall is already busy."); return; }
+    // One advance at a time, realm-wide.
+    for (auto& e : g.entities)
+        if (e.alive && e.owner == c.player && e.researching == R_ERA_ADVANCE)
+            { notify(c.player, "The era is already advancing."); return; }
+    if (p.food < food || p.gold < gold || p.wood < wood) {
+        notify(c.player, "Advancing needs " + std::to_string(food) + "f "
+                             + std::to_string(gold) + "g "
+                             + (wood ? std::to_string(wood) + "w" : ""));
+        return;
+    }
+    spendPlayerFood(c.player, food);
+    drainStores(c.player, gold, wood, b->x, b->y);
+    b->researching = R_ERA_ADVANCE; b->prodProgress = 0; b->prodTime = ticks;
+    notify(c.player, std::string("Advancing to the ") + eraName(p.era + 1) + " era...");
+}
+
+static void cmdRaid(const Command& c) {
+    // March on an enemy stockyard and carry off its piles. Any land unit
+    // can steal; the goods ride home through the normal courier flow.
+    Entity* yard = findEntity(c.target);
+    if (!yard || !yard->alive || yard->type != E_STOCKYARD
+        || yard->owner == c.player || yard->owner >= MAX_PLAYERS
+        || yard->underConstruction) return;
+    for (int id : cmdUnits(c, /*landOnly=*/true)) {
+        Entity& u = *findEntity(id);
+        if (u.type == E_TREBUCHET || u.type == E_CATAPULT || u.type == E_RAM) continue;
+        clearQueued(u);
+        u.state = S_RAIDING; u.targetId = yard->id;
+        u.targetX = yard->x; u.targetY = yard->y;
+        u.holdPosition = 0; u.retreating = 0;
+        u.path = findPathFor(u, yard->x, yard->y); u.pathIdx = 0;
+    }
+    notify(c.player, "Raiders away — steal from their piles and run!");
+}
+
+static void cmdTrade(const Command& c) {
+    Entity* b = cmdEnt(c, c.target);
+    if (!b || b->type != E_MARKET || b->underConstruction) return;
+    struct TradeEntry { int cg, cw, cf, gg, gw, gf; const char* msg; };
+    static const TradeEntry table[] = {
+        { 40, 0, 0,  0, 30,  0, "Traded gold for wood." },
+        {  0,40, 0, 30,  0,  0, "Traded wood for gold." },
+        { 50, 0, 0,  0,  0, 30, "Traded gold for food." },
+        {  0, 0,40, 30,  0,  0, "Traded food for gold." },
+    };
+    if (c.arg < 0 || c.arg >= 4) return;
+    const TradeEntry& t = table[c.arg];
+    Player& p = g.players[c.player];
+    if (p.gold < t.cg || p.wood < t.cw || p.food < t.cf) {
+        notify(c.player, "Not enough resources!"); return;
+    }
+    // Pay from the piles near the market; credit the gains the same way.
+    drainStores(c.player, t.cg, t.cw, b->x, b->y);
+    if (t.cf) spendPlayerFood(c.player, t.cf);
+    depositToNearest(c.player, t.gg, t.gw, F_GRAIN, t.gf, b->x, b->y);
+    notify(c.player, t.msg);
+}
+
+static void cmdFeast(const Command& c) {
+    // Tavern throws a feast: 10 ale, every friendly unit nearby heals 20%.
+    Entity* b = cmdEnt(c, c.target);
+    if (!b || b->type != E_TAVERN || b->underConstruction) return;
+    if (b->atkCd > 0) { notify(c.player, "The tavern is still cleaning up the last feast."); return; }
+    if (b->storeFood[F_ALE] < 10) { notify(c.player, "Need 10 ale for a feast!"); return; }
+    b->storeFood[F_ALE] -= 10;
+    int fed = 0;
+    for (auto& u : g.entities) {
+        if (!u.alive || u.owner != c.player || !isUnit(u.type)) continue;
+        if (u.state == S_GARRISONED) continue;
+        if (dist(u.x, u.y, b->x, b->y) > 8) continue;
+        if (u.hp < u.maxHp) { u.hp = std::min(u.maxHp, u.hp + u.maxHp/5); fed++; }
+    }
+    b->atkCd = 1500;
+    notify(c.player, "A feast! " + std::to_string(fed) + " soldiers eat, drink and mend.");
+}
+
 void applyCommand(const Command& c) {
     if (c.player < 0 || c.player >= MAX_PLAYERS) return;
 
     switch (c.type) {
-
     case CMD_MOVE: {
         std::vector<int> ids = cmdUnits(c);
         for (int id : ids) clearQueued(*findEntity(id));
@@ -118,21 +435,7 @@ void applyCommand(const Command& c) {
         else if (ids.size() == 1) orderMove(*findEntity(ids[0]), c.x, c.y);
         break;
     }
-
-    case CMD_ATTACK: {
-        Entity* t = findEntity(c.target);
-        if (!t || !t->alive || t->owner == c.player) return;
-        std::vector<int> ids = cmdUnits(c);
-        for (int id : ids) clearQueued(*findEntity(id));
-        if (ids.size() > 1 && !c.arg) orderGroupAttack(ids, c.target);
-        else for (int id : ids) {
-            Entity& u = *findEntity(id);
-            orderAttack(u, c.target);
-            if (c.arg) u.attackMove = 1;  // wave dispatch: keep engaging en route
-        }
-        break;
-    }
-
+    case CMD_ATTACK:       cmdAttack(c); break;
     case CMD_ATTACK_MOVE: {
         std::vector<int> ids = cmdUnits(c);
         for (int id : ids) clearQueued(*findEntity(id));
@@ -144,60 +447,7 @@ void applyCommand(const Command& c) {
         }
         break;
     }
-
-    case CMD_GATHER: {
-        if (!inBounds(c.x, c.y)) return;
-        std::vector<int> ids = cmdUnits(c);
-        // Same-kind classifier so a mass-assign can fan the group out to
-        // neighbouring resource tiles (AoE2-style) instead of stacking on one.
-        auto resClass = [](Terrain t) -> int {
-            if (t == T_GOLD)                                                return 0;
-            if (t==T_FOREST||t==T_PINE||t==T_PALM||t==T_DEAD_TREE)          return 1;
-            if (t == T_FISH)                                               return 2;
-            if (t == T_BERRY)                                              return 3;
-            return -1;
-        };
-        int cls = resClass(g.map[c.y][c.x].terrain);
-        auto gatherAllAtTarget = [&]() {
-            for (int id : ids) { Entity& u = *findEntity(id); clearQueued(u); orderGather(u, c.x, c.y); }
-        };
-        if (ids.size() <= 1 || cls < 0) { gatherAllAtTarget(); break; }
-
-        // Collect same-class resource tiles around the click, nearest-first.
-        int owner = findEntity(ids[0])->owner;
-        struct Cand { int x, y, d; };
-        std::vector<Cand> cand;
-        const int R = 7;
-        for (int dy = -R; dy <= R; dy++) for (int dx = -R; dx <= R; dx++) {
-            int nx = c.x+dx, ny = c.y+dy;
-            if (!inBounds(nx,ny)) continue;
-            if (owner >= 0 && owner < OWNER_NATURE && !g.map[ny][nx].explored[owner]) continue;
-            if (g.map[ny][nx].resources <= 0) continue;
-            if (resClass(g.map[ny][nx].terrain) != cls) continue;
-            cand.push_back({nx, ny, std::abs(dx) + std::abs(dy)});
-        }
-        if (cand.empty()) { gatherAllAtTarget(); break; }
-        std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) {
-            return a.d != b.d ? a.d < b.d : (a.y != b.y ? a.y < b.y : a.x < b.x);
-        });
-        // Fill nearest tiles first up to a soft cap before spilling to farther
-        // ones — keeps the group clustered around the click but not stacked.
-        std::vector<int> load(cand.size(), 0);
-        int cap = 1;
-        for (int id : ids) {
-            Entity& u = *findEntity(id);
-            int pick = -1;
-            while (pick < 0) {
-                for (size_t k = 0; k < cand.size(); k++) if (load[k] < cap) { pick = (int)k; break; }
-                if (pick < 0) cap++;
-            }
-            load[pick]++;
-            clearQueued(u);
-            orderGather(u, cand[pick].x, cand[pick].y);
-        }
-        break;
-    }
-
+    case CMD_GATHER:       cmdGather(c); break;
     case CMD_BUILD: {
         if (c.units.empty() || !inBounds(c.x, c.y)) return;
         if (!isBuilding((EntityType)c.arg)) return;
@@ -207,66 +457,8 @@ void applyCommand(const Command& c) {
         orderBuild(*u, (EntityType)c.arg, c.x, c.y);
         break;
     }
-
-    case CMD_BUILD_WALL: {
-        if (c.units.empty()) return;
-        Entity* u = cmdEnt(c, c.units[0]);
-        if (!u || u->type != E_PEASANT) return;
-        if (!inBounds(c.x, c.y) || !inBounds(c.x2, c.y2)) return;
-        Player& p = g.players[c.player];
-        // Bresenham line of wall segments; each costs wood, skipping blocked tiles.
-        int x0 = c.x, y0 = c.y, x1 = c.x2, y1 = c.y2;
-        int dx = std::abs(x1-x0), sx = x0<x1 ? 1 : -1;
-        int dy = -std::abs(y1-y0), sy = y0<y1 ? 1 : -1;
-        int err = dx+dy, firstId = -1;
-        while (true) {
-            if (canPlace(E_WALL, x0, y0, c.player) && p.wood >= STATS[E_WALL].costWood) {
-                drainStores(c.player, 0, STATS[E_WALL].costWood, x0, y0);
-                int wid = spawnEntity(E_WALL, c.player, x0, y0, false);
-                if (firstId < 0) firstId = wid;
-            }
-            if (x0==x1 && y0==y1) break;
-            int e2 = 2*err;
-            if (e2 >= dy) { err += dy; x0 += sx; }
-            if (e2 <= dx) { err += dx; y0 += sy; }
-        }
-        if (firstId >= 0) {
-            clearQueued(*u);
-            orderHelp(*u, firstId);
-            notify(c.player, "Building walls...");
-        }
-        break;
-    }
-
-    case CMD_SOW_FARM: {
-        if (c.units.empty() || !inBounds(c.x, c.y)) return;
-        if (g.map[c.y][c.x].terrain != T_WHEAT) return;
-        // One field per peasant. The first anchor is chosen exactly as the
-        // single-unit order always was (old replays reproduce); the rest of
-        // the group tiles the meadow outward. Sites spawned earlier in the
-        // loop block later anchors via canPlace, so fields never overlap.
-        // When the meadow is full, leftover hands help raise the newest
-        // field and tend it once it stands.
-        int lastFid = -1;
-        for (int uid : c.units) {
-            Entity* u = cmdEnt(c, uid);
-            if (!u || u->type != E_PEASANT) continue;
-            int ax, ay;
-            bool found = (lastFid < 0)
-                       ? farmAnchorFor(c.x, c.y, c.player, u->id, ax, ay)
-                       : farmAnchorNear(c.x, c.y, c.player, u->id, ax, ay);
-            if (found) {
-                lastFid = spawnEntity(E_FARM, c.player, ax, ay, true);
-                clearQueued(*u);
-                orderHelp(*u, lastFid);
-            } else if (lastFid >= 0) {
-                clearQueued(*u);
-                orderHelp(*u, lastFid);
-            }
-        }
-        break;
-    }
-
+    case CMD_BUILD_WALL:   cmdBuildWall(c); break;
+    case CMD_SOW_FARM:     cmdSowFarm(c); break;
     case CMD_TRAIN: {
         Entity* b = cmdEnt(c, c.target);
         if (!b || !isBuilding(b->type)) return;
@@ -274,53 +466,14 @@ void applyCommand(const Command& c) {
         orderTrain(*b, (EntityType)c.arg);
         break;
     }
-
-    case CMD_HELP: {
-        if (c.units.empty()) return;
-        Entity* u = cmdEnt(c, c.units[0]);
-        Entity* b = cmdEnt(c, c.target);
-        // Abandoned village houses: a derelict neutral shell is claimed the
-        // moment a peasant starts repairing it — half the work is done, and
-        // the timber costs nothing but the labour.
-        if (!b && u) {
-            Entity* r = findEntity(c.target);
-            if (r && r->alive && r->owner == OWNER_NATURE && r->type == E_HOUSE
-                && r->underConstruction) {
-                r->owner = c.player;
-                notify(c.player, "Restoring the old house — it's yours now.");
-                b = r;
-            }
-        }
-        if (!u || u->type != E_PEASANT || !b || !isBuilding(b->type)) return;
-        clearQueued(*u);
-        orderHelp(*u, c.target);
-        break;
-    }
-
-    case CMD_GARRISON: {
-        // Own buildings/transports — or a neutral claimable (capturable).
-        Entity* b = cmdEnt(c, c.target);
-        if (!b) {
-            Entity* r = findEntity(c.target);
-            if (r && r->alive && isClaimable(r->type) && r->owner == OWNER_NATURE) b = r;
-        }
-        if (!b || b->underConstruction || !canGarrisonIn(b->type)) return;
-        for (int id : cmdUnits(c)) {
-            Entity& u = *findEntity(id);
-            if (u.type == E_CATAPULT || u.type == E_TREBUCHET) continue;
-            clearQueued(u);
-            orderGarrison(u, c.target);
-        }
-        break;
-    }
-
+    case CMD_HELP:         cmdHelp(c); break;
+    case CMD_GARRISON:     cmdGarrison(c); break;
     case CMD_UNGARRISON: {
         Entity* b = cmdEnt(c, c.target);
         if (!b || !canGarrisonIn(b->type)) return;
         if (!b->garrison.empty()) ejectGarrison(*b);
         break;
     }
-
     case CMD_STOP: {
         for (int id : cmdUnits(c)) {
             Entity& u = *findEntity(id);
@@ -330,7 +483,6 @@ void applyCommand(const Command& c) {
         }
         break;
     }
-
     case CMD_HOLD: {
         for (int id : cmdUnits(c)) {
             Entity& u = *findEntity(id);
@@ -340,30 +492,13 @@ void applyCommand(const Command& c) {
         }
         break;
     }
-
-    case CMD_PATROL: {
-        if (!inBounds(c.x, c.y)) return;
-        for (int id : cmdUnits(c, /*landOnly=*/true)) {
-            Entity& u = *findEntity(id);
-            if (u.x == c.x && u.y == c.y) continue; // no-op patrol
-            int homeX = u.x, homeY = u.y;
-            u.waypoints.clear();
-            u.holdPosition = 0; u.retreating = 0;
-            orderMove(u, c.x, c.y);                 // outbound leg starts immediately
-            u.waypoints.push_back({homeX, homeY});  // then back home...
-            u.waypoints.push_back({c.x, c.y});      // ...then out again; patrolMode re-queues forever
-            u.patrolMode = true;
-        }
-        break;
-    }
-
+    case CMD_PATROL:       cmdPatrol(c); break;
     case CMD_WAYPOINT: {
         if (!inBounds(c.x, c.y)) return;
         for (int id : cmdUnits(c))
             findEntity(id)->waypoints.push_back({c.x, c.y});
         break;
     }
-
     case CMD_RALLY: {
         Entity* b = cmdEnt(c, c.target);
         if (!b || !isBuilding(b->type) || !inBounds(c.x, c.y)) return;
@@ -371,156 +506,13 @@ void applyCommand(const Command& c) {
         notify(c.player, "Rally point set.");
         break;
     }
-
-    case CMD_GATE: {
-        Entity* b = cmdEnt(c, c.target);
-        if (!b || b->type != E_GATE || b->underConstruction) return;
-        if (!b->gateLocked) {
-            b->gateLocked = true; b->gateOpen = true;
-            notify(c.player, "Gate locked open");
-        } else if (b->gateOpen) {
-            b->gateOpen = false;
-            notify(c.player, "Gate locked closed");
-        } else {
-            b->gateLocked = false;
-            notify(c.player, "Gate auto");
-        }
-        break;
-    }
-
-    case CMD_PACK: {
-        if (c.units.empty()) return;
-        Entity* t = cmdEnt(c, c.units[0]);
-        if (!t || t->type != E_TREBUCHET) return;
-        if (t->packTicks > 0) { notify(c.player, "Already transitioning."); return; }
-        int pT = (g.players[c.player].research & R_COUNTERWEIGHT) ? 25 : 40;
-        if (t->packed == 1) {
-            t->packed = 0; t->packTicks = pT;
-            t->state = S_IDLE; t->path.clear(); t->pathIdx = 0;
-            notify(c.player, "Deploying trebuchet...");
-        } else {
-            t->packed = 1; t->packTicks = pT;
-            t->state = S_IDLE; t->targetId = -1;
-            notify(c.player, "Packing trebuchet...");
-        }
-        break;
-    }
-
-    case CMD_RESEARCH: {
-        Entity* b = cmdEnt(c, c.target);
-        if (!b || b->underConstruction) return;
-        int n = 0;
-        const ResearchDef* table = researchTable(n);
-        const ResearchDef* r = nullptr;
-        for (int i = 0; i < n; i++) if (table[i].bit == c.arg) { r = &table[i]; break; }
-        if (!r || b->type != r->building) return;
-        Player& p = g.players[c.player];
-        if (p.era < r->era) {
-            notify(c.player, std::string(r->name) + " needs the " + eraName(r->era) + " era.");
-            return;
-        }
-        if (p.research & r->bit)   { notify(c.player, "Already researched.");  return; }
-        if (b->researching != 0)   { notify(c.player, "Already researching."); return; }
-        if (p.gold < r->gold || p.wood < r->wood) {
-            notify(c.player, "Not enough resources!"); return;
-        }
-        drainStores(c.player, r->gold, r->wood, b->x, b->y);
-        b->researching = r->bit; b->prodProgress = 0; b->prodTime = r->ticks;
-        notify(c.player, std::string("Researching ") + r->name + "...");
-        break;
-    }
-
-    case CMD_ERA_UP: {
-        // The match arc: a long, expensive upgrade at the TC/Castle.
-        Entity* b = cmdEnt(c, c.target);
-        if (!b || (b->type != E_TOWNHALL && b->type != E_CASTLE) || b->underConstruction) return;
-        Player& p = g.players[c.player];
-        int food, gold, wood, ticks;
-        if (!eraUpCost(p.era, food, gold, wood, ticks)) {
-            notify(c.player, "Your civilisation already stands at its height.");
-            return;
-        }
-        if (b->researching != 0) { notify(c.player, "That hall is already busy."); return; }
-        // One advance at a time, realm-wide.
-        for (auto& e : g.entities)
-            if (e.alive && e.owner == c.player && e.researching == R_ERA_ADVANCE)
-                { notify(c.player, "The era is already advancing."); return; }
-        if (p.food < food || p.gold < gold || p.wood < wood) {
-            notify(c.player, "Advancing needs " + std::to_string(food) + "f "
-                                 + std::to_string(gold) + "g "
-                                 + (wood ? std::to_string(wood) + "w" : ""));
-            return;
-        }
-        spendPlayerFood(c.player, food);
-        drainStores(c.player, gold, wood, b->x, b->y);
-        b->researching = R_ERA_ADVANCE; b->prodProgress = 0; b->prodTime = ticks;
-        notify(c.player, std::string("Advancing to the ") + eraName(p.era + 1) + " era...");
-        break;
-    }
-
-    case CMD_RAID: {
-        // March on an enemy stockyard and carry off its piles. Any land unit
-        // can steal; the goods ride home through the normal courier flow.
-        Entity* yard = findEntity(c.target);
-        if (!yard || !yard->alive || yard->type != E_STOCKYARD
-            || yard->owner == c.player || yard->owner >= MAX_PLAYERS
-            || yard->underConstruction) return;
-        for (int id : cmdUnits(c, /*landOnly=*/true)) {
-            Entity& u = *findEntity(id);
-            if (u.type == E_TREBUCHET || u.type == E_CATAPULT || u.type == E_RAM) continue;
-            clearQueued(u);
-            u.state = S_RAIDING; u.targetId = yard->id;
-            u.targetX = yard->x; u.targetY = yard->y;
-            u.holdPosition = 0; u.retreating = 0;
-            u.path = findPathFor(u, yard->x, yard->y); u.pathIdx = 0;
-        }
-        notify(c.player, "Raiders away — steal from their piles and run!");
-        break;
-    }
-
-    case CMD_TRADE: {
-        Entity* b = cmdEnt(c, c.target);
-        if (!b || b->type != E_MARKET || b->underConstruction) return;
-        struct TradeEntry { int cg, cw, cf, gg, gw, gf; const char* msg; };
-        static const TradeEntry table[] = {
-            { 40, 0, 0,  0, 30,  0, "Traded gold for wood." },
-            {  0,40, 0, 30,  0,  0, "Traded wood for gold." },
-            { 50, 0, 0,  0,  0, 30, "Traded gold for food." },
-            {  0, 0,40, 30,  0,  0, "Traded food for gold." },
-        };
-        if (c.arg < 0 || c.arg >= 4) return;
-        const TradeEntry& t = table[c.arg];
-        Player& p = g.players[c.player];
-        if (p.gold < t.cg || p.wood < t.cw || p.food < t.cf) {
-            notify(c.player, "Not enough resources!"); return;
-        }
-        // Pay from the piles near the market; credit the gains the same way.
-        drainStores(c.player, t.cg, t.cw, b->x, b->y);
-        if (t.cf) spendPlayerFood(c.player, t.cf);
-        depositToNearest(c.player, t.gg, t.gw, F_GRAIN, t.gf, b->x, b->y);
-        notify(c.player, t.msg);
-        break;
-    }
-
-    case CMD_FEAST: {
-        // Tavern throws a feast: 10 ale, every friendly unit nearby heals 20%.
-        Entity* b = cmdEnt(c, c.target);
-        if (!b || b->type != E_TAVERN || b->underConstruction) return;
-        if (b->atkCd > 0) { notify(c.player, "The tavern is still cleaning up the last feast."); return; }
-        if (b->storeFood[F_ALE] < 10) { notify(c.player, "Need 10 ale for a feast!"); return; }
-        b->storeFood[F_ALE] -= 10;
-        int fed = 0;
-        for (auto& u : g.entities) {
-            if (!u.alive || u.owner != c.player || !isUnit(u.type)) continue;
-            if (u.state == S_GARRISONED) continue;
-            if (dist(u.x, u.y, b->x, b->y) > 8) continue;
-            if (u.hp < u.maxHp) { u.hp = std::min(u.maxHp, u.hp + u.maxHp/5); fed++; }
-        }
-        b->atkCd = 1500;
-        notify(c.player, "A feast! " + std::to_string(fed) + " soldiers eat, drink and mend.");
-        break;
-    }
-
+    case CMD_GATE:         cmdGate(c); break;
+    case CMD_PACK:         cmdPack(c); break;
+    case CMD_RESEARCH:     cmdResearch(c); break;
+    case CMD_ERA_UP:       cmdEraUp(c); break;
+    case CMD_RAID:         cmdRaid(c); break;
+    case CMD_TRADE:        cmdTrade(c); break;
+    case CMD_FEAST:        cmdFeast(c); break;
     case CMD_HAUL: {
         // Wagon ↔ depot: the wagon resolves load-vs-unload on arrival.
         if (c.units.empty()) return;
@@ -533,7 +525,6 @@ void applyCommand(const Command& c) {
         w->path = findPathFor(*w, b->x, b->y); w->pathIdx = 0;
         break;
     }
-
     case CMD_REVEAL: {
         // Debug. Goes through the funnel because explored[] feeds sim decisions
         // (findNearbyResource) — a local-only reveal would desync a replay.
