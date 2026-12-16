@@ -39,11 +39,11 @@ CONFIG v2). AI civs + personas roll from the seed in initGame with **constant
 simRand consumption** (two rolls per seat, always) so choices can never shift
 the RNG stream. Replay header (v8) stores the per-seat `civChoice` config.
 
-- **Freeholders** — peasants train 15% faster. No denial.
+- **Freeholders** — peasants train 15% faster and gather +1 per swing (~12%). No denial. (Gather bonus added Dec 2026 after the civ matrix had them at 41%.)
 - **Fenlanders** — farms +1, boats −25%, archers train fast. *No stables.*
-- **Hillfolk** — miners +25%, walls/towers/gates +50% HP. *Military trains
+- **Hillfolk** — miners +1 per swing (~12%; was +25% until the Dec 2026 civ matrix put them at 58%), walls/towers/gates +50% HP. *Military trains
   slower, no war fleet.*
-- **Marcher Lords** — stable units −20% and train 25% faster. *No archers.*
+- **Marcher Lords** — stable units −20% and train 20% faster. *No archers.* (Was 25%: tuned down Dec 2026 after the civ matrix.)
 
 Hooks: `costGoldOf/costWoodOf/trainTimeOf` (combat.cpp), gather-rate in
 entity.cpp S_GATHERING, farm yield in tickFarms, muster HP in spawnEntity.

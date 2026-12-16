@@ -109,6 +109,7 @@ check: all
 	./realm --test-raid
 	./realm --test-sow
 	./realm --test-save
+	./realm --test-glacier
 	@echo "OK all checks passed."
 
 # Friend-ready zip on the Desktop: Realm/ = Realm.app + the Gatekeeper /

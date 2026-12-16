@@ -207,6 +207,11 @@ void moveAlongPath(Entity& e) {
     if (ter==T_ROAD||ter==T_BRIDGE||ter==T_CASTLE_FLOOR) spd = std::max(1, spd-1);
     else if (ter==T_MARSH||ter==T_SHALLOWS||ter==T_SAND||ter==T_SNOW||ter==T_ICE||ter==T_ASH) spd += 1;
     else if (ter==T_MUD) spd += 2; // bogged down
+    // Glacier ice: a slog on foot, treacherous for horses, and wheels barely move.
+    else if (ter==T_GLACIER) {
+        bool wheels = (e.type==E_CATAPULT||e.type==E_RAM||e.type==E_TREBUCHET||e.type==E_WAGON);
+        spd += wheels ? 4 : (e.type==E_KNIGHT||e.type==E_HUSSAR) ? 2 : 1;
+    }
     // Forests impede everyone; cavalry takes a worse penalty since trees
     // negate the open-ground speed advantage that justifies their cost.
     else if (ter==T_FOREST||ter==T_PINE||ter==T_PALM||ter==T_DEAD_TREE) {

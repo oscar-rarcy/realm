@@ -611,6 +611,47 @@ void tickWinter() {
 // ============================================================
 // PAVING — building creep + path wear + decay
 // ============================================================
+// Forest regrowth: in spring and summer, felled ground hemmed in by trees
+// (three or more wooded neighbours) slowly grows back as young woodland.
+// Paths (wear) and anything standing on the tile keep it clear. Without it
+// crowded maps strip every forest and the last few lords, unable to pay
+// for soldiers, stare at each other for the rest of the match.
+// Taxes: every finished Town Hall or Castle collects a little coin from its
+// lands — 3 gold per 100 ticks (~22 a minute), banked in the hall's vault.
+// Too small to matter in the opening; it keeps a long free-for-all from
+// grinding to a halt once the gold seams are dug out.
+void tickTaxes() {
+    if (g.tick % 100 != 0) return;
+    for (auto& e : g.entities) {
+        if (!e.alive || e.underConstruction || e.owner >= MAX_PLAYERS) continue;
+        if (e.type != E_TOWNHALL && e.type != E_CASTLE) continue;
+        if (!g.players[e.owner].alive) continue;
+        e.storeGold += 3;
+        g.players[e.owner].gold += 3;
+    }
+}
+
+void tickRegrowth() {
+    if (g.tick % 100 != 0) return;
+    Season s = getSeason();
+    if (s != SPRING && s != SUMMER) return;
+    for (int i = 0; i < 200; i++) {
+        int x = 1 + simRand() % (MAP_W - 2), y = 1 + simRand() % (MAP_H - 2);
+        Tile& t = g.map[y][x];
+        if (t.terrain != T_DIRT && t.terrain != T_GRASS) continue;
+        if (t.wear > 10 || t.lootGold || t.lootWood || t.lootFood) continue;
+        int oak = 0, pine = 0;
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+            Terrain n = g.map[y+dy][x+dx].terrain;
+            if (n == T_FOREST) oak++; else if (n == T_PINE) pine++;
+        }
+        if (oak + pine < 3 || entityAt(x, y)) continue;
+        t.terrain = (pine > oak) ? T_PINE : T_FOREST;
+        t.resources = 40;                        // young wood: a thinner stand
+        t.preWinterTerrain = t.terrain;
+    }
+}
+
 void tickPaving() {
     // Buildings emit creep into adjacent natural ground.
     if (g.tick % 100 == 0) {
@@ -829,7 +870,7 @@ void checkWin() {
             else if (e.owner >= 0 && e.owner < MAX_PLAYERS && e.type == E_RUIN) held[e.owner]++; // keeps stay claimed
         }
         int leader = -1;
-        if (total >= 3)
+        if (total >= 3 && g.tick >= SITE_CLOCK_START)
             for (int p = 0; p < MAX_PLAYERS; p++)
                 if (g.players[p].alive && held[p] * 2 > total) leader = p;
         if (leader != g.siteHoldOwner) {

@@ -374,7 +374,7 @@ bool canPlace(EntityType type, int x, int y, int owner, int ignoreId) {
         // Land buildings need solid ground — shallows, marsh, reeds and ice are
         // walkable for units but not foundations. (Docks are special: their
         // footprint must be land, plus one neighbour must be water — handled below.)
-        if (ter==T_SHALLOWS||ter==T_MARSH||ter==T_REEDS||ter==T_ICE) return false;
+        if (ter==T_SHALLOWS||ter==T_MARSH||ter==T_REEDS||ter==T_ICE||ter==T_GLACIER) return false;
         // Every tile of a field must be workable soil.
         if (type == E_FARM
             && ter!=T_GRASS&&ter!=T_MEADOW&&ter!=T_TALL_GRASS&&ter!=T_FLOWERS
@@ -514,6 +514,8 @@ void updateFog() {
         if (!isBuilding(e.type) && g.map[e.y][e.x].elev > 0) r += 2;
         // Standing stones: a sentry on the old monolith sees the whole vale.
         if (!isBuilding(e.type) && g.map[e.y][e.x].terrain == T_MONOLITH) r += 6;
+        // Out on the open ice there's nothing between you and the horizon.
+        if (!isBuilding(e.type) && g.map[e.y][e.x].terrain == T_GLACIER) r += 3;
         if (r < 3) r = 3;
         auto& s = STATS[e.type];
         int cx = e.x + s.sizeW/2, cy = e.y + s.sizeH/2;
@@ -1176,8 +1178,9 @@ static void tickGathering(Entity& e) {
                 int rate = GATHER_RATE;
                 if (e.owner < MAX_PLAYERS) {
                     int civ = g.players[e.owner].civ;
-                    if (civ == CIV_HILLFOLK   && tile.terrain == T_GOLD) rate = rate * 5 / 4;
+                    if (civ == CIV_HILLFOLK   && tile.terrain == T_GOLD) rate += 1;   // +12%
                     if (civ == CIV_FENLANDERS && isFishT)                rate = rate * 5 / 4;
+                    if (civ == CIV_FREEHOLDERS)                          rate += 1;   // yeoman stock: +12% of everything
                 }
                 int amt = std::min(rate, tile.resources);
                 tile.resources -= amt; e.carrying += amt;

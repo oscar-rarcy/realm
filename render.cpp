@@ -116,6 +116,8 @@ void initColors() {
     init_pair(CP_DUNES,         C::LIGHT_TAN,    tileBg(C::LIGHT_TAN));
     init_pair(CP_SNOW_GROUND,   C::SNOW_WHITE,   bg);
     init_pair(CP_ICE,           C::MED_BLUE,     C::ICE_BLUE);
+    init_pair(CP_GLACIER,       195,             bg);   // glacier ice (215,255,255)
+    init_pair(CP_FOREIGN,       243,             bg);   // across the border (118,118,118)
 
     init_pair(CP_DIRT,          C::BROWN,        tileBg(C::BROWN));
     init_pair(CP_ROAD,          C::LIGHT_GRAY,   tileBg(C::DARK_GRAY));
@@ -422,6 +424,9 @@ void getTerrainVisual(Terrain t, int x, int y, char& ch, int& cp, int lit) {
     case T_DUNES:        ch='~'; cp=CP_DUNES;       break;
     case T_SNOW:         ch='.'; cp=CP_SNOW_GROUND; break;
     case T_ICE:          ch='='; cp=CP_ICE;         break;
+    case T_GLACIER:      // ice streaked with crevasses that run with the flow
+        ch = ((unsigned)(x*7 + y*3) % 9 == 0) ? '~' : ((unsigned)(x*5 + y*11) % 7 == 0) ? '-' : ':';
+        cp = CP_GLACIER; break;
     case T_DIRT:         ch='.'; cp=CP_DIRT;        break;
     case T_ROAD:         ch='#'; cp=CP_ROAD;        break;
     case T_MUD:          ch=','; cp=CP_DIRT;        break;
@@ -592,7 +597,7 @@ void getTerrainVisual(Terrain t, int x, int y, char& ch, int& cp, int lit) {
         // Gold stays gold after dark — coin and corn both.
         if (cp==CP_GOLD||cp==CP_GOLD_SHIMMER||cp==CP_WHEAT||cp==CP_WHEAT_GOLD) cp = CP_NIGHT_GOLD;
         // Snow tiles darken but stay distinctly lighter than bare ground at night.
-        if (cp==CP_WIN_GROUND||cp==CP_SNOW_GROUND) cp = CP_NIGHT_SNOW;
+        if (cp==CP_WIN_GROUND||cp==CP_SNOW_GROUND||cp==CP_GLACIER) cp = CP_NIGHT_SNOW;
     }
     // Twilight: the same families cool into dusk's blue hour or warm out of
     // dawn's rose-grey (see the pair definitions). Gold and wheat keep their
@@ -1023,6 +1028,9 @@ void renderMap() {
 
             char ch; int cp;
             getTerrainVisual(tile.terrain, mx, my, ch, cp, litMask[my][mx]);
+            // Switzerland: the neighbours' land reads grey, so the country's
+            // outline (lakes split at the border included) stands out.
+            if (swissForeignTile(mx, my)) cp = CP_FOREIGN;
             // Cliff rim: a highland tile bordering lower ground renders as an
             // escarpment so plateau edges read as hard walls. Ramps (T_HILLS)
             // keep their own look — they're the way up.

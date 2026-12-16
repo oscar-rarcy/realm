@@ -42,6 +42,10 @@ make web                   # browser build -> web/index.html (needs emcc);
 ./realm --test-raid        # AI plunder pipeline end-to-end (exit 0 = pass)
 ./realm --test-sow         # player farm pipeline (sow 2x2 field, tend, bank)
 ./realm --test-save        # save -> reload -> replay must reproduce the hash
+./realm --test-glacier     # Switzerland map loads, 8 cities seat, glacier cold works
+tools/sweep.sh DIR [ticks] [layout] && python3 tools/sweep_analyze.py DIR  # pacing
+tools/civ_matrix.sh DIR && python3 tools/civ_matrix.py DIR   # civ balance
+# REALM_BIN=path runs a snapshot binary, so you can keep building meanwhile
 ./realm --net-host 3000 1  # + --net-join <ip> 3000 elsewhere: lockstep test
 REALM_NET_PAUSE_TEST=1 ./realm --net-host 3000 1  # 12s mid-match stall must survive
 ./realm --replay <file>    # watch a recording (also in-game REPLAYS menu)

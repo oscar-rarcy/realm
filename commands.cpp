@@ -547,7 +547,7 @@ void applyCommand(const Command& c) {
 // (same caveat as save files).
 // ============================================================
 static constexpr char REP_MAGIC[4] = {'R','L','R','P'};
-static constexpr int  REP_VERSION  = 15;  // v15: mid-summer start, unit wood costs, weather-aware AI. v14: weather fronts, fire, floods/drought, firewood change playback
+static constexpr int  REP_VERSION  = 16;  // v16: taxes, forest regrowth, site clock from min 8, civ tweaks, Switzerland. v15: mid-summer start, unit wood costs, weather-aware AI. v14: weather fronts, fire, floods/drought, firewood change playback
 
 // ---- Command codec ----
 // One binary layout — a flat int32 field sequence — shared by the replay

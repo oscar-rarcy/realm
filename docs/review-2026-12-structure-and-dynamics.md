@@ -264,6 +264,56 @@ Duels are still a little short of the 12–18 min target; the next knob is
 the Normal grace period (`graceTicks` in `aiCommandArmy`). P5 (weather UX)
 is partly done (fire right-click); P6 should be re-measured with humans.
 
+### Round 2 (16 Dec 2026): accessibility, balance, fun
+
+**Accessibility.** The in-game help was a key list; nothing explained how
+the game is played. Added:
+- a **rules page** (Tab in the `?` help): how to win, the economy, seasons
+  and winter, weather, fire, eras, the counter triangle, terrain;
+- an **advisor** on the bottom line when no message is showing: the one
+  most useful next step (fire, a rival's site clock, winter stores,
+  idle peasants, population cap, no barracks, too few soldiers, an
+  affordable era). `V` toggles it; the choice is remembered.
+
+**Civ balance** — new `tools/civ_matrix.sh`: every civ pair duels on 10
+seeds with both seats swapped and the same AI temperament, so only the
+civ differs (120 duels a run). Freeholders were 41% (no military edge);
+now they gather +12%. Marcher Lords' cavalry training bonus 25% → 20%.
+Once taxes and regrowth (below) made games longer, Hillfolk's +25% mining
+put them at 58% over 240 duels; it's now +1 per swing (~12%). Final, over
+240 duels: Freeholders 48%, Fenlanders 45%, Hillfolk 54%, Marchers 50%
+(±4.7% at this sample size).
+
+**Momentum.** `--verify` prints army sizes every 2 min. The side with the
+bigger army at minute 4 or 8 wins only ~60% of duels: comebacks are common,
+the game doesn't snowball.
+
+**Fixes the sweeps turned up.**
+- Sacred-site domination could finish at minute 6 in 8-player games,
+  before anyone was allowed to march. The clock now runs from minute 8.
+- Crowded maps stalled: survivors with no wood and no gold, armies of 3.
+  Felled forest edges now **regrow** in spring/summer, each Town Hall or
+  Castle collects a small **tax** (~22 gold a minute), and the AI trades
+  surplus at the market sooner.
+- Idle soldiers no longer start demolishing unarmed buildings on their
+  own (they still fight units and towers; attack-move and orders hit
+  anything) — a parked scout used to raze a neighbour's hall.
+
+| | round 1 | round 2 |
+|---|---|---|
+| duel median length (target 12–18) | 10.5 min | 14.1 min |
+| duels reaching the first winter | 22/24 | 24/24 |
+| 4-player matches resolved in 48 min | 21/24 | 21/24 |
+| 8-player matches resolved in 48 min | 2/8 | 9/16 |
+| civ win-rate spread (civ matrix) | 41–57% (120 duels) | 45–54% (240 duels) |
+
+**Switzerland map** (layout 9): see ARCHITECTURE.md "Regenerate the
+Switzerland map". Real border, lakes, rivers and glaciers (Natural Earth)
+and elevation (terrain tiles) at 2.12 km a tile; players start at real
+cities; hospices, castles, mills, trading posts and historic mines are
+where they really are. New terrain: **glacier** (walkable, slow, +3 sight,
+1–2 HP lost per 4 s unless ale-warmed, unbuildable).
+
 ### How to re-run the numbers
 
 ```sh

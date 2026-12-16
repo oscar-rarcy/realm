@@ -534,3 +534,25 @@ int firewoodNeed(int player) {
     if (g.winterSeverity == 2) need += need / 2;
     return need;
 }
+
+// ------------------------------------------------------------
+// Glaciers (Switzerland map): permanent ice is a shortcut over the Alps,
+// but it bites. Every 50 ticks each unit standing on it loses 1 HP — 2 in
+// winter or a blizzard — unless ale-warmed. Garrisoned units are inside.
+// ------------------------------------------------------------
+void tickGlaciers() {
+    if (g.tick % 50 != 0) return;
+    int bite = (getSeason() == WINTER || g.weather == W_BLIZZARD) ? 2 : 1;
+    bool warned[MAX_PLAYERS] = {};
+    for (auto& e : g.entities) {
+        if (!e.alive || !isUnit(e.type) || e.state == S_GARRISONED || isNaval(e.type)) continue;
+        if (e.owner >= MAX_PLAYERS) continue;               // wildlife knows the mountain
+        if (g.map[e.y][e.x].terrain != T_GLACIER || e.aleTicks > 0) continue;
+        e.hp -= bite;
+        if (e.hp <= 0) { killEntity(e); continue; }
+        if (!warned[e.owner]) {
+            warned[e.owner] = true;
+            notifyThrottled(e.owner, "Your men are freezing on the glacier - cross quickly, or warm them with ale.", 300);
+        }
+    }
+}

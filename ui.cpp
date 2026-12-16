@@ -34,15 +34,94 @@ static const char* terrName(Terrain t) {
         "Marshland","Reed Bed","Gold Deposit","Sandy Ground","Sand Dunes","Snow Cover","Frozen Ice",
         "Bare Earth","Stone Road","Mud","Wheat Field","Berry Bush","Fish Shoal","Ancient Ruins","Gravel",
         "Lava Fissure","Volcanic Ash",
-        "Castle Wall","Castle Floor","Castle Gate","Stone Bridge","Standing Stones","Heather"};
-    static_assert(sizeof(tn)/sizeof(tn[0]) == (size_t)T_HEATH + 1,
+        "Castle Wall","Castle Floor","Castle Gate","Stone Bridge","Standing Stones","Heather","Glacier"};
+    static_assert(sizeof(tn)/sizeof(tn[0]) == (size_t)T_GLACIER + 1,
         "terrain name table must cover every Terrain value");
-    return ((int)t >= 0 && (int)t <= (int)T_HEATH) ? tn[t] : "?";
+    return ((int)t >= 0 && (int)t <= (int)T_GLACIER) ? tn[t] : "?";
 }
 static const char* biomeName(Biome b) {
     static const char* bn[] = {"Temperate","Desert","Tundra","Swamp","Woodland","Ocean",
                                "Highlands","Deep Woods","Riverlands","Steppe","Moorland"};
     return ((int)b >= 0 && (int)b < (int)(sizeof(bn)/sizeof(bn[0]))) ? bn[b] : "?";
+}
+
+// ---- Advisor: the single most useful next step for the local player ----
+// UI only (reads the sim, never writes it). Ordered by urgency; returns
+// false when there's nothing worth saying, so a settled player sees no nag.
+static bool advisorTip(char* out, int n) {
+    const int me = g.localPlayer;
+    if (me < 0 || me >= MAX_PLAYERS || !g.players[me].alive) return false;
+    const Player& p = g.players[me];
+    int people = 0, soldiers = 0, idle = 0, barracks = 0;
+    const Entity* fire = nullptr; const Entity* hall = nullptr;
+    bool hallBusy = false, queued = false;
+    for (auto& e : g.entities) {
+        if (!e.alive || e.owner != me) continue;
+        if (isUnit(e.type)) {
+            people++;
+            if (e.type == E_PEASANT) { if (e.state == S_IDLE) idle++; }
+            else if (STATS[e.type].atk > 0 && !isNaval(e.type)) soldiers++;
+        }
+        if (isBuilding(e.type)) {
+            if (e.burnTicks > 0 && !fire) fire = &e;
+            if (e.type == E_BARRACKS) barracks++;
+            if ((e.type == E_TOWNHALL || e.type == E_CASTLE) && !e.underConstruction) {
+                if (!hall) hall = &e;
+                if (e.researching) hallBusy = true;
+            }
+            if (!e.queue.empty() || e.producing != E_NONE) queued = true;
+        }
+    }
+    if (fire) {
+        snprintf(out, n, "FIRE at your %s - select peasants and right-click it to form a bucket line.", STATS[fire->type].name);
+        return true;
+    }
+    if (g.siteHoldOwner >= 0 && g.siteHoldOwner != me) {
+        snprintf(out, n, "P%d holds most sacred sites - garrison or capture one of theirs before the clock runs out.", g.siteHoldOwner + 1);
+        return true;
+    }
+    Season s = getSeason();
+    bool winterNear = (s == AUTUMN && getSeasonProgress() > 0.4f) || s == WINTER;
+    if (winterNear) {
+        int cycles = (s == WINTER) ? (int)((1.0f - getSeasonProgress()) * 30) : 30;
+        int foodNeed = people * cycles, woodNeed = firewoodNeed(me) * cycles;
+        if (s == WINTER && p.hearthsCold) {
+            snprintf(out, n, "Your hearths are cold - gather wood now or troops away from home will freeze.");
+            return true;
+        }
+        if (p.food < foodNeed) {
+            snprintf(out, n, "%s: ~%d food to feed %d people (have %d). Sow farms on wheat, pick berries, build a Granary.",
+                     s == WINTER ? "Winter" : "Winter is coming", foodNeed, people, p.food);
+            return true;
+        }
+        if (p.wood < woodNeed) {
+            snprintf(out, n, "%s: ~%d wood for the hearths (have %d). Put peasants on the trees.",
+                     s == WINTER ? "Winter" : "Winter is coming", woodNeed, p.wood);
+            return true;
+        }
+    }
+    if (idle > 0) {
+        snprintf(out, n, "%d idle peasant%s - press , to select one, then Enter on trees, gold or berries.", idle, idle > 1 ? "s" : "");
+        return true;
+    }
+    if (p.supply >= p.supplyMax && (queued || p.supplyMax < 60)) {
+        snprintf(out, n, "Population full (%d/%d) - select a peasant, press B then H to build a House.", p.supply, p.supplyMax);
+        return true;
+    }
+    if (barracks == 0 && g.tick > 1200) {
+        snprintf(out, n, "No Barracks yet - peasant: B then B. Rival armies march from about minute 4.");
+        return true;
+    }
+    if (g.tick > 2500 && soldiers < 5) {
+        snprintf(out, n, "Only %d soldier%s - select the Barracks and press T to train militia, archers or spearmen.", soldiers, soldiers == 1 ? "" : "s");
+        return true;
+    }
+    int f, gd, w, t;
+    if (hall && !hallBusy && eraUpCost(p.era, f, gd, w, t) && p.food >= f && p.gold >= gd && p.wood >= w) {
+        snprintf(out, n, "You can afford the %s era - select the Town Hall and press E (new buildings, units, research).", eraName(p.era + 1));
+        return true;
+    }
+    return false;
 }
 
 void renderUI() {
@@ -175,10 +254,11 @@ void renderUI() {
             else if (t==T_FOREST||t==T_PINE||t==T_PALM)  { mch='.'; mcp=CP_MM_FOREST;}
             else if (t==T_GOLD)                           { mch='$'; mcp=CP_MM_GOLD;  }
             else if (t==T_SAND||t==T_DUNES)               { mch='.'; mcp=CP_MM_SAND;  }
-            else if (t==T_SNOW||t==T_ICE)                 { mch='.'; mcp=CP_MM_SNOW;  }
+            else if (t==T_SNOW||t==T_ICE||t==T_GLACIER)   { mch='.'; mcp=CP_MM_SNOW;  }
             else if (t==T_HEATH)                          { mch='.'; mcp=CP_MM_HEATH; }
             else if (t==T_CASTLE_WALL||t==T_CASTLE_GATE)  { mch='#'; mcp=CP_MM_CASTLE;}
             else { mch='.'; mcp=CP_FOG; }
+            if (swissForeignTile(mapX, mapY)) mcp = CP_FOREIGN;   // the country's outline
         }
         if (g.map[mapY][mapX].visible[g.localPlayer]) {
             Entity* ent = entityAt(mapX, mapY);
@@ -689,7 +769,36 @@ void renderUI() {
         int hy = std::max(1, (maxY - hh) / 2);
         attron(COLOR_PAIR(CP_UI_BAR));
         for (int r = 0; r < hh; r++) mvhline(hy+r, hx, ' ', hw);
-        attron(A_BOLD); mvprintw(hy+1, hx+2, "REALM — COMMAND REFERENCE"); attroff(A_BOLD);
+        if (g.helpPage == 1) {
+            attron(A_BOLD); mvprintw(hy+1, hx+2, "REALM — HOW TO PLAY                       (Tab: commands)"); attroff(A_BOLD);
+            static const char* rules[] = {
+                "WIN     Destroy every rival Town Hall and Castle - or hold most of the",
+                "        sacred sites (shrine, mill, trading post, ruined keep: garrison",
+                "        a unit inside to claim it) for ~3 minutes, from minute 8.",
+                "ECONOMY Peasants gather gold, wood and food and carry it to a depot.",
+                "        Houses raise population. Soldiers cost gold, wood and food.",
+                "        Each Town Hall/Castle collects a little tax; felled woods regrow.",
+                "SEASONS A year is 16 min; you start in summer. Autumn brings the",
+                "        harvest. WINTER eats 1 food per person every ~8 s and burns",
+                "        firewood in every hearth - run dry and troops far from home",
+                "        freeze. Spring floods riverbanks; summer droughts open fords.",
+                "WEATHER Rain soaks bowstrings, storms throw lightning, fog and sand",
+                "        blind lookouts, blizzards freeze. A church or tower forecasts",
+                "        the next front on the top bar (->Rain).",
+                "FIRE    Burning buildings lose HP: right-click with peasants to douse.",
+                "ERAS    Hamlet -> Township -> Stronghold (E at the Town Hall) unlock",
+                "        buildings, units and research.",
+                "COUNTER Spears beat cavalry; cavalry runs down archers; crossbows punch",
+                "        armour; swords beat spears; catapults and rams for walls.",
+                "TERRAIN Forest slows and hides; cliffs need a ramp; high ground sees",
+                "        further. Glaciers: passable on foot, bitterly cold - ale helps.",
+                "ADVISOR The bottom line suggests a next step when all is quiet (V).",
+            };
+            int rr = hy + 3;
+            for (const char* line : rules) mvprintw(rr++, hx + 2, "%.*s", hw - 4, line);
+            attroff(COLOR_PAIR(CP_UI_BAR));
+        } else {
+        attron(A_BOLD); mvprintw(hy+1, hx+2, "REALM — COMMAND REFERENCE               (Tab: how to play)"); attroff(A_BOLD);
         int r = hy + 3, c1 = hx + 2, c2 = hx + 38;
         mvprintw(r,   c1, "SELECTION");
         mvprintw(r+1, c1, " Space/LClick   select");
@@ -723,8 +832,10 @@ void renderUI() {
         mvprintw(r+14,c2, " Q Q      abandon to menu");
         mvprintw(r+16,c2, " C        chat (multiplayer)");
         mvprintw(r+15,c2, " Shift+S  reveal map (debug)");
+        mvprintw(r+17,c2, " V        advisor on/off");
         mvprintw(hy+hh-2, c1, "Terrain: ramps 'n' climb cliffs '#'. High ground: +sight, +ranged dmg.");
         attroff(COLOR_PAIR(CP_UI_BAR));
+        }
     }
 
     // ---- Visual Save / Load menu: slot cards with in-game date + timestamp ----
@@ -863,6 +974,14 @@ void renderUI() {
         mvprintw(botY1, 1, ">> %s", g.statusMsg.c_str());
         attroff(COLOR_PAIR(CP_UI_HIGH)|A_BOLD);
         g.statusTimer--;
+    } else if (g.advisorOn && g.mode == M_NORMAL) {
+        // Nothing fresh to report: the advisor suggests the next step.
+        char tip[160];
+        if (advisorTip(tip, sizeof tip)) {
+            attron(COLOR_PAIR(CP_UI_ACCENT));
+            mvprintw(botY1, 1, "Advisor: %.*s", std::max(0, maxX - 24), tip);
+            attroff(COLOR_PAIR(CP_UI_ACCENT));
+        }
     }
     attron(COLOR_PAIR(CP_UI_DIM)); mvprintw(botY1, maxX-12, "(%d,%d)", g.cursorX, g.cursorY); attroff(COLOR_PAIR(CP_UI_DIM));
 

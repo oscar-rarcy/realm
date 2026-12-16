@@ -601,14 +601,16 @@ static void aiProduceAndTrain(const AICtx& cx) {
     // turning into coin even when gold isn't short — idle wood wins nothing.
     bool woodGlut = p.wood > 1500 && p.wood > 4 * p.gold;
     if (aiCan(o,E_MARKET) && aiCountAll(o,E_MARKET) == 0 && peas >= 4
-        && ((p.gold < 300 && (p.wood >= 350 || p.food >= 800)) || woodGlut)) {
+        && ((p.gold < 300 && (p.wood >= 250 || p.food >= 550)) || woodGlut)) {
         Entity* b = aiWorker(o);
         if (b) { int bx=-1,by=-1; aiBuildSpot(o,E_MARKET,bx,by); if(bx>=0) aiBuildAt(o,*b,E_MARKET,bx,by); }
     }
     if (Entity* mk = aiBldg(o, E_MARKET)) {
         int arg = -1;
-        if      ((p.gold < 250 && p.wood >= 300) || woodGlut)     arg = 1;  // wood -> gold
-        else if (p.gold < 250 && p.food >= 700)                   arg = 3;  // food -> gold
+        // Late in a long match the mines run dry: the market is where gold
+        // comes from, so trade down to a small reserve rather than starve.
+        if      ((p.gold < 250 && p.wood >= 150) || woodGlut)     arg = 1;  // wood -> gold
+        else if (p.gold < 250 && p.food >= 450)                   arg = 3;  // food -> gold
         else if (p.wood < 60  && p.gold >= 900)                   arg = 0;  // gold -> wood
         if (arg >= 0) { Command c; c.type = CMD_TRADE; c.target = mk->id; c.arg = arg; aiCmd(c, o); }
     }

@@ -170,7 +170,7 @@ static int climSlotOf(int biome) {             // reverse lookup; -1/unknown -> 
     for (int i = 0; i < kClimCount; i++) if (kClimBiome[i] == biome) return i;
     return kClimCount;
 }
-static const char* kLayoutNames[]  = { "Continental","Highlands","Deep Woods","River","Islands","Plains","Delta","Vale","Canyons","Random" };
+static const char* kLayoutNames[]  = { "Continental","Highlands","Deep Woods","River","Islands","Plains","Delta","Vale","Canyons","Switzerland","Random" };
 static const char* kDiffNames[]    = { "Easy","Normal","Hard" };
 static const char* kSpeedNames[]   = { "Slow","Normal","Fast" };
 // layouts 0..LAYOUT_COUNT-1; index LAYOUT_COUNT = Random
@@ -195,9 +195,13 @@ static void saveMenuConfig() {
     fprintf(f, "ais=%d\ndiff=%d\nclim=%d\nlayout=%d\nspeed=%d\nciv=%d\ncolour=%d\nmpais=%d\n",
             cfgNumAIs, cfgDiff, cfgClim, cfgLayout, cfgSpeed, cfgCiv, g.playerColor, mpNumAIs);
     if (!cfgLastAddr.empty()) fprintf(f, "lastaddr=%s\n", cfgLastAddr.c_str());
+    fprintf(f, "advisor=%d\n", g.advisorOn ? 1 : 0);
     fclose(f);
     platformPersistFiles();   // browser build: flush MEMFS down to IndexedDB
 }
+// The in-match advisor toggle (V) persists with the menu preferences.
+void saveAdvisorPref() { saveMenuConfig(); }
+
 void loadMenuConfig() {
     FILE* f = fopen("realm-config.txt", "r");
     if (!f) return;
@@ -219,6 +223,7 @@ void loadMenuConfig() {
         else if (!strcmp(k, "colour")) g.playerColor = std::max(0, std::min(numTeamColors() - 1, v));
         else if (!strcmp(k, "mpais"))  mpNumAIs  = std::max(0, std::min(MAX_PLAYERS - 2, v));
         else if (!strcmp(k, "lastaddr") && strlen(val) <= 40) cfgLastAddr = val;
+        else if (!strcmp(k, "advisor")) g.advisorOn = (v != 0);
     }
     fclose(f);
 }
@@ -1107,7 +1112,7 @@ static bool showMapPreview(unsigned long long& outSeed) {
     const int TW = std::max(16, std::min(30, (maxX0 - (COLS+1)*2)/COLS));
     const int TH = std::max(7,  std::min(13, (maxY0 - 8)/VIS_ROWS - 2));
 
-    static const char* layName[]  = {"Continental","Highlands","Deep Woods","River","Islands","Plains","Delta","Vale","Canyons"};
+    static const char* layName[]  = {"Continental","Highlands","Deep Woods","River","Islands","Plains","Delta","Vale","Canyons","Switzerland"};
     auto climLabel = [](int biome) { return biome < 0 ? "Mixed" : kClimateNames[climSlotOf(biome)]; };
     struct Cand { bool ready=false; unsigned long long seed=0; int lay=0, clim=0; std::string name; std::vector<char> ch; std::vector<int> cp; };
     std::vector<Cand> cand(POOL);

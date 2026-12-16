@@ -909,8 +909,20 @@ void handleInput(int ch) {
         return;
     }
     // Help overlay: '?' opens (game pauses underneath); any key closes.
-    if (g.mode == M_HELP) { if (ch != ERR && ch != KEY_MOUSE) g.mode = M_NORMAL; return; }
-    if (ch == '?' && g.mode == M_NORMAL) { g.mode = M_HELP; return; }
+    // Tab / arrows flip between the command reference and the rules page.
+    if (g.mode == M_HELP) {
+        if (ch == KEY_MOUSE) { MEVENT me; getmouse(&me); return; }
+        if (ch == '\t' || ch == KEY_RIGHT || ch == KEY_LEFT || ch == ' ') { g.helpPage ^= 1; return; }
+        if (ch != ERR) g.mode = M_NORMAL;
+        return;
+    }
+    if (ch == '?' && g.mode == M_NORMAL) { g.mode = M_HELP; g.helpPage = 0; return; }
+    if ((ch == 'v' || ch == 'V') && g.mode == M_NORMAL) {
+        g.advisorOn = !g.advisorOn;
+        setStatus(g.advisorOn ? "Advisor on - tips appear on this line when all is quiet." : "Advisor off (V to bring it back).");
+        saveAdvisorPref();
+        return;
+    }
 
     // From the pause screen, S / L / Enter open the visual Save/Load menu.
     if (g.mode == M_PAUSED &&

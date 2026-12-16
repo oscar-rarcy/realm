@@ -34,9 +34,11 @@ jobs:
           ./realm --test-raid
           ./realm --test-sow
           ./realm --test-save
+          ./realm --test-glacier
       - name: cross-platform hash (a full year, every season and weather)
         run: |
           ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-linux.txt
+          ./realm --verify 1291 8000 7 -1 9 | head -1 >> xhash-linux.txt   # Switzerland, 8 seats
           rm -f realm-hash.log; REALM_HASH=1 REALM_HASH_EVERY=10 ./realm --verify 4242 3000 3 -1 -1 > /dev/null
           mv realm-hash.log hashlog-linux.txt
       - uses: actions/upload-artifact@v4
@@ -77,9 +79,11 @@ jobs:
           ./realm --test-raid
           ./realm --test-sow
           ./realm --test-save
+          ./realm --test-glacier
       - name: cross-platform hash (a full year, every season and weather)
         run: |
           ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-macos.txt
+          ./realm --verify 1291 8000 7 -1 9 | head -1 >> xhash-macos.txt   # Switzerland, 8 seats
           rm -f realm-hash.log; REALM_HASH=1 REALM_HASH_EVERY=10 ./realm --verify 4242 3000 3 -1 -1 > /dev/null
           mv realm-hash.log hashlog-macos.txt
       - uses: actions/upload-artifact@v4
@@ -134,9 +138,11 @@ jobs:
           ./realm --test-raid
           ./realm --test-sow
           ./realm --test-save
+          ./realm --test-glacier
       - name: cross-platform hash (a full year, every season and weather)
         run: |
           ./realm --verify 4242 12000 3 -1 -1 | head -1 > xhash-windows.txt
+          ./realm --verify 1291 8000 7 -1 9 | head -1 >> xhash-windows.txt   # Switzerland, 8 seats
           rm -f realm-hash.log; REALM_HASH=1 REALM_HASH_EVERY=10 ./realm --verify 4242 3000 3 -1 -1 > /dev/null
           mv realm-hash.log hashlog-windows.txt
       - uses: actions/upload-artifact@v4
@@ -172,7 +178,8 @@ jobs:
         run: |
           cat xhash-*.txt
           # Windows writes CRLF — strip it before comparing.
-          [ "$(cat xhash-*.txt | tr -d '\r' | sort -u | wc -l)" = "1" ] || { echo "Platforms disagree: cross-platform multiplayer would desync"; exit 1; }
+          # (one line per map checked: the procedural seed and Switzerland)
+          [ "$(for f in xhash-*.txt; do tr -d '\r' < "$f" | md5sum; done | sort -u | wc -l)" = "1" ] || { echo "Platforms disagree: cross-platform multiplayer would desync"; exit 1; }
           # The per-10-tick logs (rng/terrain/entities/players digests) must match too;
           # on a failure, diff them to find the first tick + subsystem that split.
           for f in hashlog-*.txt; do tr -d '\r' < "$f" | md5sum; done | awk '{print $1}' | sort -u | wc -l | grep -qx 1 \

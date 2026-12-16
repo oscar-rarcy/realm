@@ -80,7 +80,7 @@ static void resetMatchState(unsigned long long seed) {
     // without touching the sim RNG) so the AI and replay header see the real
     // topology. Climate may stay -1 (genuinely mixed bands).
     if (g.layoutChoice < 0 || g.layoutChoice >= LAYOUT_COUNT)
-        g.layoutChoice = (int)(seed % LAYOUT_COUNT);
+        g.layoutChoice = (int)(seed % RANDOM_LAYOUTS);
     // Name the battlefield from its final seed/layout/climate (same inputs the
     // picker used, so a previewed map keeps the exact name you chose).
     g.mapName = makeMapName(g.simSeed, g.layoutChoice, g.biomeChoice);
@@ -172,6 +172,13 @@ static void placeStartingPositions(int numAIs, std::vector<Spawn>& spawns) {
         return score;
     };
 
+    if (g.layoutChoice == L_SWITZERLAND) {
+        // Real cities, seated in a fixed order chosen for spread (Geneva,
+        // Zurich, Lugano, Basel, Chur, Bern, Lausanne, St. Gallen).
+        std::vector<std::pair<int,int>> cities;
+        swissCitySpawns(needed, cities);
+        for (auto& c : cities) spawns.push_back({c.first, c.second});
+    } else {
     // Generate ~200 candidates, score each, sort high to low.
     struct Cand { int x, y, score; };
     std::vector<Cand> candidates;
@@ -215,6 +222,7 @@ static void placeStartingPositions(int numAIs, std::vector<Spawn>& spawns) {
             if (ok) spawns.push_back({c.x, c.y});
         }
     }
+    }   // procedural layouts
 
     // Randomise which spawn the human gets so AIs don't always get the prime spots.
     if (spawns.size() > 1)
@@ -226,6 +234,18 @@ static void placeStartingPositions(int numAIs, std::vector<Spawn>& spawns) {
         int owner = i; // humans take the low slots, then the AIs
         if (owner >= MAX_PLAYERS) break;
         spawned[owner] = true;
+        if (g.layoutChoice == L_SWITZERLAND) {
+            // Lakeside towns: fell the trees and clear the rock around the
+            // hall, but leave the lake (and the fields) where they are.
+            for (int dy = -4; dy <= 6; dy++) for (int dx = -4; dx <= 6; dx++) {
+                int x = spawns[i].thX + dx, y = spawns[i].thY + dy;
+                if (!inBounds(x, y)) continue;
+                Terrain t = g.map[y][x].terrain;
+                if (t==T_FOREST||t==T_PINE||t==T_MOUNTAIN||t==T_GRAVEL||t==T_SNOW||t==T_GLACIER
+                    ||t==T_HILLS||t==T_REEDS||t==T_STONE||t==T_TALL_GRASS)
+                    { g.map[y][x].terrain = T_GRASS; g.map[y][x].resources = 0; }
+            }
+        } else
         clearStartArea(spawns[i].thX - 2, spawns[i].thY - 2, 6);
         // Gold deposit a few tiles offset (not directly on the TH).
         placeGoldCluster(spawns[i].thX + 9, spawns[i].thY + 4, 5);
@@ -314,16 +334,20 @@ static void spawnWildlifeAndNeutrals(const std::vector<Spawn>& spawns) {
             { spawnEntity(E_BOAR, OWNER_NATURE, ax, ay); i++; }
     }
     // === NEUTRAL STRUCTURES — the land was lived in before this war ===
+    // Switzerland places its own at the real hospices, castles, mills and
+    // market towns (mapgen.cpp); the procedural layouts scatter them.
+    const bool swiss = (g.layoutChoice == L_SWITZERLAND);
+    if (swiss) swissPlaceNeutrals((int)spawns.size());
     // Hermit shrines: heal whoever rests beside them; a garrisoned monk
     // projects the blessing. Claim by garrisoning.
-    for (int i = 0, t = 0; i < 3 && t < 400; t++) {
+    for (int i = 0, t = 0; !swiss && i < 3 && t < 400; t++) {
         int ax = 12 + simRand()%(MAP_W-24), ay = 12 + simRand()%(MAP_H-24);
         if (!canPlace(E_SHRINE, ax, ay, OWNER_NATURE) || !farFromAnyBase(ax, ay, 14)) continue;
         spawnEntity(E_SHRINE, OWNER_NATURE, ax, ay); i++;
     }
     // Old watermills on the waterline: claimed, they act as a half-rate mill
     // and food drop-off — a reason to settle the rivers.
-    for (int i = 0, t = 0; i < 3 && t < 600; t++) {
+    for (int i = 0, t = 0; !swiss && i < 3 && t < 600; t++) {
         int ax = 10 + simRand()%(MAP_W-20), ay = 10 + simRand()%(MAP_H-20);
         if (!canPlace(E_WATERMILL, ax, ay, OWNER_NATURE) || !farFromAnyBase(ax, ay, 12)) continue;
         bool shore = false;
@@ -335,7 +359,7 @@ static void spawnWildlifeAndNeutrals(const std::vector<Spawn>& spawns) {
         spawnEntity(E_WATERMILL, OWNER_NATURE, ax, ay); i++;
     }
     // Trading posts where the old roads run: tolls + market trades when held.
-    for (int i = 0, t = 0; i < 2 && t < 600; t++) {
+    for (int i = 0, t = 0; !swiss && i < 2 && t < 600; t++) {
         int ax = 15 + simRand()%(MAP_W-30), ay = 15 + simRand()%(MAP_H-30);
         if (g.map[ay][ax].terrain != T_ROAD) continue;
         // Settle just off the roadside.
@@ -345,7 +369,7 @@ static void spawnWildlifeAndNeutrals(const std::vector<Spawn>& spawns) {
     }
     // Abandoned villages: clusters of derelict houses, half-built shells a
     // peasant can repair to claim — found expansions for whoever gets there.
-    for (int v = 0, t = 0; v < 4 && t < 500; t++) {
+    for (int v = 0, t = 0; !swiss && v < 4 && t < 500; t++) {
         int ax = 14 + simRand()%(MAP_W-28), ay = 14 + simRand()%(MAP_H-28);
         if (!canPlace(E_HOUSE, ax, ay, OWNER_NATURE) || !farFromAnyBase(ax, ay, 18)) continue;
         int homes = 2 + simRand() % 3;
@@ -425,7 +449,7 @@ void simTick() {
     applyPendingCommands();    // drain the queue (records to replay when live)
     for (int i = 0; i < (int)g.entities.size(); i++) tickEntity(g.entities[i]);
     tickSeasons(); tickThaw(); tickWinter();
-    tickWeather(); tickSeasonalWater(); tickFire(); tickPaving();
+    tickWeather(); tickSeasonalWater(); tickFire(); tickGlaciers(); tickRegrowth(); tickTaxes(); tickPaving();
     tickTowers(); tickGates(); tickProjectiles(); tickFarms(); tickMarkets();
     tickSpoilage(); tickTaverns(); tickPrisoners();
     tickChurches(); tickAnimals(); tickAI(); updateFog();
@@ -531,7 +555,24 @@ static int runVerify(unsigned long long seed, int ticks, int numAIs, int biome, 
     const char* allAi = getenv("REALM_VERIFY_ALLAI");
     g.humanMask    = (allAi && *allAi == '1') ? 0 : 1; g.localPlayer = 0;
     for (int i = 0; i < MAX_PLAYERS; i++) g.civChoice[i] = -1;
+    // Balance harness: REALM_VERIFY_CIVS=2,0 pins seat civs (CIVS[] index,
+    // -1 = rolled) and REALM_VERIFY_PERSONAS=2,2 pins AI temperaments
+    // (1 Raider, 2 Builder, 3 Warlord), so civ matchups can be measured
+    // with everything else held equal (tools/civ_matrix.sh).
+    auto seatList = [](const char* env, int* out) {
+        const char* v = getenv(env);
+        for (int i = 0; v && *v && i < MAX_PLAYERS; i++) {
+            out[i] = atoi(v);
+            v = strchr(v, ',');
+            if (v) v++;
+        }
+    };
+    int pinPersona[MAX_PLAYERS]; for (int& x : pinPersona) x = 0;
+    seatList("REALM_VERIFY_CIVS", g.civChoice);
+    seatList("REALM_VERIFY_PERSONAS", pinPersona);
     initGame(numAIs, seed);
+    for (int i = 0; i < MAX_PLAYERS; i++)
+        if (pinPersona[i] >= 1 && pinPersona[i] <= 3) g.players[i].aiPersona = pinPersona[i];
     for (int i = 0; i < ticks; i++) simTick();
     int sitesTotal = 0, sitesHeld[MAX_PLAYERS] = {};
     for (auto& e : g.entities) {
@@ -546,6 +587,16 @@ static int runVerify(unsigned long long seed, int ticks, int numAIs, int biome, 
     // (The first line's format is the make-check/CI determinism key — keep it
     // stable; held= shows seats 1-4 only. Everything else goes below.)
     printf("  match winTick=%d winKind=%d layout=%d\n", g.statWinTick, g.statWinKind, g.layoutChoice);
+    {   // Momentum probe: army size per seat every 6 samples (1500 ticks =
+        // 2 min), "a/b/c;" per sample — does the early leader always win?
+        printf("  armies");
+        for (size_t i = 5; i < g.statSamples.size(); i += 6) {
+            printf(" ");
+            for (int pl = 0; pl <= numAIs && pl < MAX_PLAYERS; pl++)
+                printf("%s%d", pl ? "/" : "", g.statSamples[i].army[pl]);
+        }
+        printf("\n");
+    }
     {   // Weather probe: did the sky actually do anything this match?
         const auto& w = g.statWeather;
         printf("  weather climate=%d clear/rain/storm/snow/fog/sand/blizz=%d/%d/%d/%d/%d/%d/%d fires=%d burned=%d floods=%d droughts=%d coldCycles=%d\n",
@@ -584,6 +635,46 @@ int main(int argc, char** argv) {
         int biome  = (argc >= 6) ? atoi(argv[5]) : 0;   // climate: Biome 0-4 / -1 mixed
         int layout = (argc >= 7) ? atoi(argv[6]) : 0;   // layout: Layout 0-4 / -1 random
         return runVerify(seed, std::max(1, ticks), std::max(1, std::min(MAX_PLAYERS - 1, numAIs)), biome, layout);
+    }
+
+    // --test-glacier: the Switzerland map loads, every city is seated, and
+    // glacier ice behaves: a soldier standing on it freezes, an ale-warmed
+    // one doesn't, and nothing can be built on it.
+    if (argc >= 2 && strcmp(argv[1], "--test-glacier") == 0) {
+        g.biomeChoice = -1; g.layoutChoice = L_SWITZERLAND; g.difficulty = 1;
+        g.humanMask = 1; g.localPlayer = 0;
+        for (int i = 0; i < MAX_PLAYERS; i++) g.civChoice[i] = -1;
+        initGame(7, 1291);
+        int halls = 0, ice = 0, gx = -1, gy = -1;
+        for (auto& e : g.entities) if (e.alive && e.type == E_TOWNHALL) halls++;
+        // Then a quiet duel: test on the ice farthest from any town hall.
+        initGame(1, 1291);
+        int best = -1;
+        for (int y = 0; y < MAP_H; y++) for (int x = 0; x + 1 < MAP_W; x++)
+            if (g.map[y][x].terrain == T_GLACIER) {
+                ice++;
+                if (g.map[y][x+1].terrain != T_GLACIER || entityAt(x, y) || entityAt(x+1, y)) continue;
+                int near = 99999;
+                for (auto& e : g.entities)
+                    if (e.alive && e.type == E_TOWNHALL) near = std::min(near, dist(x, y, e.x, e.y));
+                if (near > best) { best = near; gx = x; gy = y; }
+            }
+        if (gx < 0) { printf("FAIL: no glacier on the Switzerland map\n"); return 1; }
+        int cold = spawnEntity(E_MILITIA, 0, gx, gy), warm = spawnEntity(E_MILITIA, 0, gx + 1, gy);
+        findEntity(warm)->aleTicks = 100000;
+        int hp0 = findEntity(cold)->hp;
+        // Isolate the cold: no wildlife to pick a fight, and both stand their ground.
+        for (auto& e : g.entities)
+            if (e.alive && e.owner == OWNER_NATURE && isUnit(e.type)) { e.alive = false; e.state = S_DEAD; }
+        findEntity(cold)->holdPosition = 1; findEntity(warm)->holdPosition = 1;
+        for (int i = 0; i < 500; i++) simTick();   // 10 bites at 1 HP (summer)
+        Entity* c = findEntity(cold); Entity* w = findEntity(warm);
+        int lost = c ? hp0 - c->hp : hp0, warmLost = w ? hp0 - w->hp : hp0;
+        bool build = canPlace(E_HOUSE, gx, gy, 0);
+        printf("halls=%d glacierTiles=%d coldLost=%d warmLost=%d canBuildOnIce=%d\n", halls, ice, lost, warmLost, (int)build);
+        bool ok = halls == 8 && ice > 300 && lost >= 8 && lost <= 20 && warmLost == 0 && !build;
+        printf("%s\n", ok ? "OK glacier" : "FAIL glacier");
+        return ok ? 0 : 1;
     }
 
     // --test-save: save/load must be lossless for the sim. Play an arid

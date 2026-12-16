@@ -61,7 +61,9 @@ enum Terrain {
     T_CASTLE_WALL, T_CASTLE_FLOOR, T_CASTLE_GATE,
     T_BRIDGE,  // built over water; land-passable (fast), blocks boats
     T_MONOLITH,// standing stone: a unit on it sees +6 (hilltop beacon)
-    T_HEATH    // moorland heather: open, hardy purple scrub (appended: saved as int)
+    T_HEATH,   // moorland heather: open, hardy purple scrub (appended: saved as int)
+    T_GLACIER  // permanent ice (Switzerland): walkable but slow and bitterly cold;
+               // nothing can be built on it; open views (+3 sight)
 };
 
 enum EntityType {
@@ -109,6 +111,10 @@ enum GameMode  { M_NORMAL, M_BUILD_SELECT, M_BUILD_PLACE, M_TRAIN_SELECT, M_WALL
 // (shrines, watermills, trading posts, ruined keeps) for this many ticks
 // and the realm submits — a match can end without grinding the last keep.
 const int SITE_HOLD_TICKS = 2500;   // ~3.3 min at base speed
+// The domination clock only runs from minute 8: before that no army may
+// march (AI grace, Hamlet shield), so a fast site grab was uncontestable —
+// 8-seat matches were being "won" at minute 6.
+const int SITE_CLOCK_START = 6000;
 
 // Research bits stored in Player.research
 enum Research {
@@ -169,7 +175,11 @@ enum Layout    { L_CONTINENTAL, L_HIGHLANDS, L_DEEPWOODS, L_RIVER, L_ISLANDS, L_
                  L_DELTA,    // one great river fanning into braided channels + silt isles
                  L_VALE,     // rift valley: fertile corridor between two cliff plateaus
                  L_CANYONS,  // badlands maze of stone gorges and gulches
+                 L_SWITZERLAND, // real-geography map (switzerland_map.h, tools/switzerland/)
                  LAYOUT_COUNT };
+// Layouts a "Random" pick draws from: the procedural ones. Hand-made
+// geography maps (Switzerland) are chosen explicitly.
+const int RANDOM_LAYOUTS = L_SWITZERLAND;
 enum Season    { SPRING = 0, SUMMER, AUTUMN, WINTER };
 enum Weather   { W_CLEAR = 0, W_RAIN, W_STORM, W_SNOW,
                  W_FOG,        // dawn mist off water and bog: sight collapses, burns off by mid-morning
@@ -232,6 +242,8 @@ enum {
     // hour (cool slate/teal); dawn is rose-grey warming toward gold.
     CP_DUSK_GRASS, CP_DUSK_TREE, CP_DUSK_GROUND, CP_DUSK_SHIMMER, CP_DUSK_SNOW,
     CP_DAWN_GRASS, CP_DAWN_TREE, CP_DAWN_GROUND, CP_DAWN_SHIMMER, CP_DAWN_SNOW,
+    CP_GLACIER,              // permanent ice: pale cyan-white
+    CP_FOREIGN,              // Switzerland map: land beyond the border, greyed
     CP_COUNT
 };
 
@@ -468,6 +480,8 @@ struct Game {
     std::vector<Command> pendingCmds; // local player's queued commands; applied at tick start
     std::vector<std::string> eventLog; // rolling recent-events feed (UI only; not saved/hashed)
     int alarmMsgTick = 0;  // notifyThrottled: next tick an alarm may show (UI only)
+    bool advisorOn = true; // bottom-line "what next?" tips (V toggles; menu config)
+    int helpPage = 0;      // help overlay: 0 commands, 1 how to play
     int frozeMsgYear = -1; // year the "rivers freeze" line was shown (UI only)
     // Top-bar "Idle:" readout doubles as a click target (AoE2 idle-vill
     // button). Geometry stashed by renderUI for input's mouse hit-test.
@@ -531,6 +545,7 @@ void    setStatus(const std::string& msg);   // UI only — sim code uses notify
 // Sim → player messages. The sim says WHO a message is for; this machine
 // shows it only if that's its seat (g.localPlayer). Sim code must never
 // read g.localPlayer or call setStatus — it can't know which seat is local.
+void    saveAdvisorPref();                     // menu.cpp: persist the V toggle
 void    notify(int owner, const std::string& msg);
 void    notifyAll(const std::string& msg);                    // world events
 void    notifyOthers(int exceptOwner, const std::string& msg); // everyone but one seat
@@ -609,7 +624,15 @@ void igniteBuilding(Entity& b, int chance100);   // fire attempt (weather-scaled
 bool fireImmune(EntityType t);
 void tickFire();
 void tickSeasonalWater();
-int  firewoodNeed(int player);      // wood burned per winter cycle by this player's hearths
+int  firewoodNeed(int player);
+void tickGlaciers();
+void tickRegrowth();
+void tickTaxes();                   // world.cpp: halls collect a trickle of gold                // world.cpp: felled forest edges grow back in the warm seasons                // weather.cpp: cold bites units standing on glacier ice
+bool swissForeignTile(int x, int y);  // mapgen.cpp: Switzerland map, outside the border
+// Switzerland map (mapgen.cpp): city start positions for `needed` seats, and
+// the landmark neutrals (hospices, castles, mills, trading posts, villages).
+void swissCitySpawns(int needed, std::vector<std::pair<int,int>>& out);
+void swissPlaceNeutrals(int seated);      // wood burned per winter cycle by this player's hearths
 
 // world.cpp — passive ticks, seasons, weather, win
 void tickTowers();

@@ -77,7 +77,7 @@ int trainTimeOf(int owner, EntityType t) {
         case CIV_FREEHOLDERS: if (t == E_PEASANT) tt = tt * 85 / 100; break;
         case CIV_FENLANDERS:  if (t == E_ARCHER)  tt = tt * 4 / 5;   break;
         case CIV_HILLFOLK:    if (isUnit(t) && t != E_PEASANT && !isNaval(t)) tt = tt * 115 / 100; break;
-        case CIV_MARCHERS:    if (t == E_KNIGHT || t == E_HUSSAR) tt = tt * 3 / 4; break;
+        case CIV_MARCHERS:    if (t == E_KNIGHT || t == E_HUSSAR) tt = tt * 4 / 5; break;
     }
     return tt;
 }
